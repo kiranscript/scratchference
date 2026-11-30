@@ -21,6 +21,8 @@ def summary(report: dict) -> str:
             )
         if parity["gated"]:
             lines.append("within the accepted thresholds")
+        elif parity["thresholds"] is None:
+            lines.append("not gated: there are no thresholds yet")
         else:
             above = len(parity["above_thresholds"])
             lines.append(f"not gated: no accepted thresholds apply ({above} measurements above the proposed ones)")

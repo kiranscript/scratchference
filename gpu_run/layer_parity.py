@@ -50,7 +50,9 @@ def measure_layer_parity(
 
     `checkpoint` is the single file that `model` was loaded from.
     """
+    started = time.monotonic()
     applications = capture(config, model, token_ids, cases)
+    log(f"the engine ran the passage in {time.monotonic() - started:.0f} s")
     results = {}
     for layer_index in dict.fromkeys(case.layer_index for case in cases):
         started = time.monotonic()
@@ -60,12 +62,13 @@ def measure_layer_parity(
             application = applications[case]
             started = time.monotonic()
             expected = run_reference_layer(reference, application)
+            reference_seconds = round(time.monotonic() - started, 2)
             result = {"layer": case.layer_index, "pass": case.pass_index}
-            result |= hidden_state_errors(application.output, expected, application.hidden_states)
+            result |= hidden_state_errors(application.output, expected)
             # Whether the difference would change the next token, were this the last layer.
             top1 = [unembed(config, model, states).argmax(-1).cpu() for states in (application.output, expected)]
             result["top1_agreement"] = (top1[0] == top1[1]).float().mean().item()
-            result["reference_seconds"] = round(time.monotonic() - started, 2)
+            result["reference_seconds"] = reference_seconds
             results[case] = result
             log(
                 f"layer {case.layer_index} pass {case.pass_index}: relative L2 {result['relative_l2']:.3g}, "
@@ -156,16 +159,14 @@ def run_reference_layer(reference: Inkling2LoopForCausalLM, application: LayerAp
         )
 
 
-def hidden_state_errors(actual: Tensor, expected: Tensor, layer_input: Tensor) -> dict[str, float]:
+def hidden_state_errors(actual: Tensor, expected: Tensor) -> dict[str, float]:
     """How far hidden states [batch, sequence, hidden] are from the expected ones."""
-    actual, expected, layer_input = actual.double(), expected.double(), layer_input.double()
+    actual, expected = actual.double(), expected.double()
     error = torch.linalg.vector_norm(actual - expected)
     per_position = torch.linalg.vector_norm(actual - expected, dim=-1)
     return {
         "relative_l2": (error / torch.linalg.vector_norm(expected)).item(),
         "worst_position_relative_l2": (per_position / torch.linalg.vector_norm(expected, dim=-1)).max().item(),
-        # Against what the layer changed, which most of a hidden state may have passed through untouched.
-        "change_relative_l2": (error / torch.linalg.vector_norm(expected - layer_input)).item(),
         "max_abs_difference": (actual - expected).abs().max().item(),
         "reference_rms": expected.square().mean().sqrt().item(),
         "min_cosine": torch.cosine_similarity(actual, expected, dim=-1).min().item(),
