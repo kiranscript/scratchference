@@ -47,6 +47,8 @@ def test_fp16_shows_up_as_drift(tiny):
 
     for result in results:
         assert 1e-6 < result["relative_l2"] < 1e-2, result
+        # The typical position, which a few tokens sent to other experts can't move.
+        assert 1e-6 < result["median_position_relative_l2"] <= result["worst_position_relative_l2"], result
 
 
 # A mistake in one layer's weights shows in that layer's cases only: every reference layer gets the engine's own inputs,
@@ -58,8 +60,9 @@ def test_a_wrong_weight_shows_up_in_its_layer_alone(tiny):
 
     results = measure(tiny, change=swap_two_projections)
 
-    wrong = [(result["layer"], result["pass"]) for result in results if result["relative_l2"] > 1e-3]
-    assert wrong == [(2, 0), (2, 2)]
+    for metric in ("relative_l2", "median_position_relative_l2"):
+        wrong = [(result["layer"], result["pass"]) for result in results if result[metric] > 1e-3]
+        assert wrong == [(2, 0), (2, 2)], metric
 
 
 def test_a_case_the_model_never_runs_is_an_error(tiny):

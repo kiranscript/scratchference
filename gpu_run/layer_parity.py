@@ -163,10 +163,12 @@ def hidden_state_errors(actual: Tensor, expected: Tensor) -> dict[str, float]:
     """How far hidden states [batch, sequence, hidden] are from the expected ones."""
     actual, expected = actual.double(), expected.double()
     error = torch.linalg.vector_norm(actual - expected)
-    per_position = torch.linalg.vector_norm(actual - expected, dim=-1)
+    per_position = torch.linalg.vector_norm(actual - expected, dim=-1) / torch.linalg.vector_norm(expected, dim=-1)
     return {
         "relative_l2": (error / torch.linalg.vector_norm(expected)).item(),
-        "worst_position_relative_l2": (per_position / torch.linalg.vector_norm(expected, dim=-1)).max().item(),
+        # The typical position: a mistake in the wiring moves it, a few tokens sent to other experts don't.
+        "median_position_relative_l2": per_position.median().item(),
+        "worst_position_relative_l2": per_position.max().item(),
         "max_abs_difference": (actual - expected).abs().max().item(),
         "reference_rms": expected.square().mean().sqrt().item(),
         "min_cosine": torch.cosine_similarity(actual, expected, dim=-1).min().item(),

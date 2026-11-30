@@ -13,11 +13,12 @@ def summary(report: dict) -> str:
     parity = report.get("layer_parity", {})
     if "cases" in parity:
         lines.append("")
-        lines.append("layer pass  relative L2  worst position  top-1")
+        lines.append("layer pass  relative L2  median position  worst position  top-1")
         for case in parity["cases"]:
             lines.append(
                 f"{case['layer']:5} {case['pass']:4}  {case['relative_l2']:11.3g}  "
-                f"{case['worst_position_relative_l2']:14.3g}  {case['top1_agreement']:5.3f}"
+                f"{case['median_position_relative_l2']:15.3g}  {case['worst_position_relative_l2']:14.3g}  "
+                f"{case['top1_agreement']:5.3f}"
             )
         if parity["gated"]:
             lines.append("within the accepted thresholds")
