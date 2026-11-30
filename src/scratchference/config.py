@@ -11,6 +11,8 @@ class Config:
     head_dim: int = 128
     d_rel: int = 16
     sliding_window_size: int = 1024
+    log_scaling_n_floor: int = 8192
+    log_scaling_alpha: float = 0.1
     global_layers: tuple[int, ...] = (5, 11, 17, 23)
     n_layers_per_attn_res_block: int = 6
     loop_layer_index_start: int = 6

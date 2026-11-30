@@ -24,19 +24,28 @@ def forward_layer(
     """Apply a physical layer once.
 
     `block_states` [batch, sequence, blocks, hidden] are the states saved at earlier block boundaries. `positions`
-    [sequence] are token positions, one consecutive run; local attention measures distance by place in the sequence,
-    not from them. `pass_index` is for looped layers; the others only ever run on pass 0.
+    [sequence] are token positions, one consecutive run; global layers log-scale by them, but attention measures
+    distance by place in the sequence, not from them. `pass_index` is for looped layers; the others only ever run on
+    pass 0.
     """
     first = positions[:1]
     if not torch.equal(positions, first + torch.arange(hidden_states.shape[1], device=positions.device)):
         raise ValueError("positions must be consecutive, one per token: packed sequences are not supported")
     weights, eps = layer.weights, config.rms_norm_eps
 
-    x = hidden_states
-    if layer.attn_query is not None:
-        x = attention_residual(layer.attn_query, block_states, x)
-    x = rms_norm(x, eps) * weights["attn_norm.weight"]
-    attention_output = short_conv(local_attention(config, weights, x), weights["attn_sconv.weight"])
+    # A global layer has separate query, key and value inputs, each with its own norm. A local layer shares one.
+    is_global = layer.index in config.global_layers
+    norms = ("q_input_norm", "k_input_norm", "v_input_norm") if is_global else ("attn_norm",)
+    if layer.attn_query is None:
+        inputs = [hidden_states] * len(norms)
+    else:
+        queries = layer.attn_query.view(len(norms), -1)
+        inputs = [attention_residual(query, block_states, hidden_states) for query in queries]
+    inputs = [rms_norm(x, eps) * weights[f"{norm}.weight"] for x, norm in zip(inputs, norms)]
+    if not is_global:
+        inputs = inputs * 3
+    attention_output = attention(config, weights, *inputs, positions, is_global)
+    attention_output = short_conv(attention_output, weights["attn_sconv.weight"])
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
     if layer.index % config.n_layers_per_attn_res_block == 0:
@@ -73,6 +82,24 @@ def short_conv(x: Tensor, weight: Tensor) -> Tensor:
     return (convolved + x) / math.sqrt(taps + 1)
 
 
+def dynamic_short_conv(x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor) -> Tensor:
+    """Causal depthwise convolution over tokens whose taps change from token to token. Adds its input back.
+
+    Each token's taps are the static ones, [taps, channels], plus ones projected from its `source` by
+    `tap_projection`, [heads * taps, hidden], and shared by a head's channels. Tap 0 weights the current token.
+    """
+    batch, length, channels = x.shape
+    taps = static_taps.shape[0]
+    heads = tap_projection.shape[0] // taps
+    dynamic = (source @ tap_projection.T).view(batch, length, heads, 1, taps)
+    weights = static_taps.T.view(heads, channels // heads, taps) + dynamic
+    # windows[..., lag] is the channel's value `lag` tokens back.
+    windows = F.pad(x.transpose(1, 2), (taps - 1, 0)).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
+    convolved = (windows.reshape(weights.shape) * weights).sum(-1).reshape_as(x)
+    # The reference divides by more here than in the static convolution.
+    return (convolved + x) / math.sqrt(2 * taps + 1)
+
+
 def attention_residual(query: Tensor, block_states: Tensor, partial: Tensor) -> Tensor:
     """At each position, a learned query attends over the block states plus the current partial state."""
     states = rms_norm(torch.cat([block_states, partial.unsqueeze(-2)], dim=-2), ATTENTION_RESIDUAL_EPS)
@@ -80,33 +107,60 @@ def attention_residual(query: Tensor, block_states: Tensor, partial: Tensor) -> 
     return (attention.unsqueeze(-1) * states).sum(-2)
 
 
-def local_attention(config: Config, weights: dict[str, Tensor], x: Tensor) -> Tensor:
-    """Sliding-window attention with relative-position logits, an attention sink and a gated output."""
-    batch, length, _ = x.shape
+def attention(
+    config: Config,
+    weights: dict[str, Tensor],
+    query_input: Tensor,
+    key_input: Tensor,
+    value_input: Tensor,
+    positions: Tensor,
+    is_global: bool,
+) -> Tensor:
+    """Causal attention with relative-position logits, an attention sink and a gated output.
+
+    A global layer attends to every earlier token, log-scales its queries and relative states, and uses dynamic short
+    convolutions on keys and values. A local layer attends within the sliding window. Everything that isn't a key or a
+    value is computed from `query_input`.
+    """
+    batch, length, _ = query_input.shape
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
 
-    def project(name: str) -> Tensor:
+    def project(name: str, x: Tensor = query_input) -> Tensor:
         return x @ weights[f"attn.{name}.weight"].T
+
+    def convolve(name: str, states: Tensor, source: Tensor) -> Tensor:
+        if not is_global:
+            return short_conv(states, weights[f"attn.{name}.weight"])
+        static_taps, tap_projection = weights[f"attn.{name}.static_w"], weights[f"attn.{name}.weight_proj"]
+        return dynamic_short_conv(states, static_taps, tap_projection, source)
 
     def split_heads(states: Tensor) -> Tensor:
         return states.view(batch, length, states.shape[-1] // config.head_dim, config.head_dim)
 
     q = split_heads(project("wq_du")) * weights["attn.q_l2_clip.scale"]
-    q = l2_clip(q, config.qk_l2_clip_threshold).transpose(1, 2)
-    k = split_heads(short_conv(project("wk_dv"), weights["attn.k_sconv.weight"]))
+    q = l2_clip(q, config.qk_l2_clip_threshold)
+    if is_global:
+        q = log_scale(config, q, positions)
+    q = q.transpose(1, 2)
+    k = split_heads(convolve("k_sconv", project("wk_dv", key_input), key_input))
     k = l2_clip(k, config.qk_l2_clip_threshold).transpose(1, 2)
-    v = split_heads(short_conv(project("wv_dv"), weights["attn.v_sconv.weight"]))
+    v = split_heads(convolve("v_sconv", project("wv_dv", value_input), value_input))
     v = rms_norm(v, config.rms_norm_eps).transpose(1, 2)
     k = k.repeat_interleave(heads // kv_heads, dim=1)
     v = v.repeat_interleave(heads // kv_heads, dim=1)
 
     # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
-    offsets = torch.arange(length, device=x.device)
+    offsets = torch.arange(length, device=query_input.device)
     distance = offsets[:, None] - offsets[None, :]
     logits = q @ k.transpose(2, 3) / math.sqrt(config.head_dim)
     relative_states = project("wr_du").view(batch, length, heads, config.d_rel)
-    logits = logits + relative_logits(config, weights, relative_states, distance)
-    visible = (distance >= 0) & (distance < config.sliding_window_size)
+    relative_states = l2_clip(relative_states * weights["attn.rel_l2_clip.scale"], config.rel_l2_clip_threshold)
+    if is_global:
+        relative_states = log_scale(config, relative_states, positions)
+    logits = logits + relative_logits(weights["attn.rel_logits_proj.proj"], relative_states, distance)
+    visible = distance >= 0
+    if not is_global:
+        visible &= distance < config.sliding_window_size
     logits = logits.masked_fill(~visible, float("-inf"))
 
     # The sink is one more logit per query, with a zero value: it only absorbs probability.
@@ -118,10 +172,18 @@ def local_attention(config: Config, weights: dict[str, Tensor], x: Tensor) -> Te
     return output @ weights["attn.wo_ud.weight"].T
 
 
-def relative_logits(config: Config, weights: dict[str, Tensor], states: Tensor, distance: Tensor) -> Tensor:
-    """[batch, heads, queries, keys] logits from per-token relative states and a learned profile over distance."""
-    states = l2_clip(states * weights["attn.rel_l2_clip.scale"], config.rel_l2_clip_threshold)
-    profile = states @ weights["attn.rel_logits_proj.proj"]  # [batch, queries, heads, extent]
+def log_scale(config: Config, states: Tensor, positions: Tensor) -> Tensor:
+    """Grow per-head states [batch, sequence, heads, dim] logarithmically with positions past the floor."""
+    past_floor = ((positions + 1).float() / config.log_scaling_n_floor).clamp(min=1.0)
+    return states * (1.0 + config.log_scaling_alpha * torch.log(past_floor))[:, None, None]
+
+
+def relative_logits(profile_bank: Tensor, states: Tensor, distance: Tensor) -> Tensor:
+    """[batch, heads, queries, keys] logits from per-token relative states and a learned profile over distance.
+
+    They are zero outside the relative extent, the length of the `profile_bank` [d_rel, extent].
+    """
+    profile = states @ profile_bank  # [batch, queries, heads, extent]
     profile = profile.transpose(1, 2)
     extent = profile.shape[-1]
     index = distance.clamp(0, extent - 1).expand(*profile.shape[:2], -1, -1)

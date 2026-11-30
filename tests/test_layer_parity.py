@@ -7,7 +7,7 @@ from scratchference.layer import forward_layer
 from scratchference.loading import load_layer
 
 
-def capture_layer_application(reference, layer_index):
+def capture_layer_application(reference, layer_index, first_position=0):
     """Run the whole reference and keep what one physical layer received and returned on its first application."""
     captured = []
 
@@ -18,8 +18,9 @@ def capture_layer_application(reference, layer_index):
     try:
         generator = torch.Generator().manual_seed(1)
         token_ids = torch.randint(0, UNPADDED_VOCAB_SIZE, (1, SEQUENCE_LENGTH), generator=generator)
+        position_ids = first_position + torch.arange(SEQUENCE_LENGTH)[None]
         with torch.no_grad():
-            reference(token_ids, use_cache=False)
+            reference(token_ids, position_ids=position_ids, use_cache=False)
     finally:
         hook.remove()
     (hidden_states, block_states), kwargs, output = captured[0]
@@ -28,8 +29,9 @@ def capture_layer_application(reference, layer_index):
 
 # Physical layer 0 opens a block and has no attention-input residual. Layer 1 has both residuals and adds its
 # input. Layer 6, in the coda, opens a later block, so it has an attention-input residual and still saves its input.
-@pytest.mark.parametrize("layer_index", [0, 1, 6])
-def test_local_non_looped_layer_parity(reference, checkpoint, layer_index):
+# Layer 7 is global.
+@pytest.mark.parametrize("layer_index", [0, 1, 6, 7])
+def test_non_looped_layer_parity(reference, checkpoint, layer_index):
     hidden_states, block_states, positions, expected = capture_layer_application(reference, layer_index)
     config = engine_config()
     layer = load_layer(checkpoint, config, layer_index)
@@ -37,6 +39,18 @@ def test_local_non_looped_layer_parity(reference, checkpoint, layer_index):
     actual = forward_layer(config, layer, hidden_states, block_states, positions, pass_index=0)
 
     assert actual.shape == expected.shape
+    assert (actual - expected).abs().max().item() <= LAYER_PARITY_MAX_ABS_DIFF
+
+
+# A global layer log-scales by token position, but measures distance by place in the sequence.
+def test_global_layer_parity_when_positions_start_past_zero(reference, checkpoint):
+    hidden_states, block_states, positions, expected = capture_layer_application(reference, 7, first_position=20)
+    config = engine_config()
+    layer = load_layer(checkpoint, config, 7)
+
+    actual = forward_layer(config, layer, hidden_states, block_states, positions)
+
+    assert positions[0].item() == 20
     assert (actual - expected).abs().max().item() <= LAYER_PARITY_MAX_ABS_DIFF
 
 
