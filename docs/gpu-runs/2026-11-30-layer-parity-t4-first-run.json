@@ -1,0 +1,310 @@
+{
+  "run_id": "20261130-200812-7163",
+  "commit": "c0a42a725d3d397a4f84156056623bf4156b51cb",
+  "uncommitted_changes": false,
+  "device": "cuda",
+  "status": "passed",
+  "stages": [
+    {
+      "name": "disk preflight",
+      "status": "passed",
+      "seconds": 0.0,
+      "free_gb": 2698.4
+    },
+    {
+      "name": "internet preflight",
+      "status": "passed",
+      "seconds": 0.4
+    },
+    {
+      "name": "install",
+      "status": "passed",
+      "seconds": 107.7
+    },
+    {
+      "name": "preflights",
+      "status": "passed",
+      "seconds": 0.8
+    },
+    {
+      "name": "download",
+      "status": "passed",
+      "seconds": 99.6
+    },
+    {
+      "name": "layer parity",
+      "status": "passed",
+      "seconds": 218.5
+    }
+  ],
+  "environment": {
+    "python": "3.12.3",
+    "torch": "2.14.1+cu126",
+    "cuda": "12.6",
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ],
+    "free_disk_gb_after_install": 2691.5
+  },
+  "checkpoint": {
+    "repo": "thinkingmachines/Inkling-2-Mini",
+    "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+    "file": "model-00001-of-00001.safetensors",
+    "bytes": 19526019168
+  },
+  "layer_parity": {
+    "engine": {
+      "device": "cuda",
+      "compute_dtype": "torch.float16"
+    },
+    "reference": "FP32 on the CPU",
+    "passage_tokens": 339,
+    "load_seconds": 31.4,
+    "gpu_memory_after_loading_gib": [
+      8.532,
+      9.129
+    ],
+    "cases": [
+      {
+        "layer": 0,
+        "pass": 0,
+        "relative_l2": 0.0004701069979042571,
+        "worst_position_relative_l2": 0.0008634146885403823,
+        "max_abs_difference": 0.006929874420166016,
+        "reference_rms": 0.449186845626923,
+        "min_cosine": 0.9999997214840477,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.95
+      },
+      {
+        "layer": 1,
+        "pass": 0,
+        "relative_l2": 0.0015386427953172626,
+        "worst_position_relative_l2": 0.030132217922605366,
+        "max_abs_difference": 0.3886852264404297,
+        "reference_rms": 1.2510573782195353,
+        "min_cosine": 0.9995516328580791,
+        "top1_agreement": 0.9941002726554871,
+        "reference_seconds": 0.68
+      },
+      {
+        "layer": 5,
+        "pass": 0,
+        "relative_l2": 0.0013566174276065637,
+        "worst_position_relative_l2": 0.025510802149449684,
+        "max_abs_difference": 3.2716827392578125,
+        "reference_rms": 9.121159705913207,
+        "min_cosine": 0.9997000087155392,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.7
+      },
+      {
+        "layer": 6,
+        "pass": 0,
+        "relative_l2": 0.0036301582385284297,
+        "worst_position_relative_l2": 0.05905006950125377,
+        "max_abs_difference": 0.6098737716674805,
+        "reference_rms": 0.43178097164666407,
+        "min_cosine": 0.9983254198056128,
+        "top1_agreement": 0.9970501661300659,
+        "reference_seconds": 0.64
+      },
+      {
+        "layer": 6,
+        "pass": 1,
+        "relative_l2": 0.0002862531800612067,
+        "worst_position_relative_l2": 0.00045561750949115777,
+        "max_abs_difference": 0.017375946044921875,
+        "reference_rms": 0.8071079250644072,
+        "min_cosine": 0.9999998977216218,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.71
+      },
+      {
+        "layer": 6,
+        "pass": 2,
+        "relative_l2": 0.00027515017421232804,
+        "worst_position_relative_l2": 0.0004979273512918254,
+        "max_abs_difference": 0.015850067138671875,
+        "reference_rms": 1.0728918813074946,
+        "min_cosine": 0.9999998789948339,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.71
+      },
+      {
+        "layer": 7,
+        "pass": 0,
+        "relative_l2": 0.002687986270072433,
+        "worst_position_relative_l2": 0.0454004008878281,
+        "max_abs_difference": 0.3304777145385742,
+        "reference_rms": 0.802531504401072,
+        "min_cosine": 0.9989852399787665,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.65
+      },
+      {
+        "layer": 7,
+        "pass": 1,
+        "relative_l2": 0.004395841738766318,
+        "worst_position_relative_l2": 0.05340316218594949,
+        "max_abs_difference": 0.6063957214355469,
+        "reference_rms": 1.3837822063322023,
+        "min_cosine": 0.9985735803651223,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.69
+      },
+      {
+        "layer": 7,
+        "pass": 2,
+        "relative_l2": 0.001063153474547553,
+        "worst_position_relative_l2": 0.016455381188649112,
+        "max_abs_difference": 0.2621116638183594,
+        "reference_rms": 1.7814602250309357,
+        "min_cosine": 0.9998665463366816,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.69
+      },
+      {
+        "layer": 11,
+        "pass": 0,
+        "relative_l2": 0.004677351869166508,
+        "worst_position_relative_l2": 0.058989319833088055,
+        "max_abs_difference": 2.8324203491210938,
+        "reference_rms": 4.333813714261555,
+        "min_cosine": 0.9982606492432575,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.6
+      },
+      {
+        "layer": 11,
+        "pass": 1,
+        "relative_l2": 0.0003427486930147569,
+        "worst_position_relative_l2": 0.0005290311435305254,
+        "max_abs_difference": 0.0283966064453125,
+        "reference_rms": 4.389045783353646,
+        "min_cosine": 0.9999998759951351,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.61
+      },
+      {
+        "layer": 11,
+        "pass": 2,
+        "relative_l2": 0.0002742137215241835,
+        "worst_position_relative_l2": 0.0004996511348539764,
+        "max_abs_difference": 0.03163909912109375,
+        "reference_rms": 4.620868326226016,
+        "min_cosine": 0.9999998831720829,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.61
+      },
+      {
+        "layer": 13,
+        "pass": 0,
+        "relative_l2": 0.0005017866946276553,
+        "worst_position_relative_l2": 0.0012503446929187105,
+        "max_abs_difference": 0.004606008529663086,
+        "reference_rms": 0.4479497417004521,
+        "min_cosine": 0.9999992206880522,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.62
+      },
+      {
+        "layer": 13,
+        "pass": 1,
+        "relative_l2": 0.0004323494008108605,
+        "worst_position_relative_l2": 0.0006097986780459021,
+        "max_abs_difference": 0.00481414794921875,
+        "reference_rms": 0.5269219660602283,
+        "min_cosine": 0.999999815981598,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.66
+      },
+      {
+        "layer": 13,
+        "pass": 2,
+        "relative_l2": 0.0003963406838342199,
+        "worst_position_relative_l2": 0.0009849505247754259,
+        "max_abs_difference": 0.0046749114990234375,
+        "reference_rms": 0.583875211595007,
+        "min_cosine": 0.9999995200973998,
+        "top1_agreement": 0.9970501661300659,
+        "reference_seconds": 0.66
+      },
+      {
+        "layer": 17,
+        "pass": 0,
+        "relative_l2": 0.0001716313235776482,
+        "worst_position_relative_l2": 0.0003401058310522291,
+        "max_abs_difference": 0.128631591796875,
+        "reference_rms": 4.631250829319971,
+        "min_cosine": 0.9999999567317805,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.48
+      },
+      {
+        "layer": 17,
+        "pass": 1,
+        "relative_l2": 0.0021704709798620997,
+        "worst_position_relative_l2": 0.044911435673629596,
+        "max_abs_difference": 1.6252212524414062,
+        "reference_rms": 4.622144316514432,
+        "min_cosine": 0.999026341967731,
+        "top1_agreement": 0.9970501661300659,
+        "reference_seconds": 0.55
+      },
+      {
+        "layer": 17,
+        "pass": 2,
+        "relative_l2": 0.0041801612958901535,
+        "worst_position_relative_l2": 0.058754505511955955,
+        "max_abs_difference": 2.527425765991211,
+        "reference_rms": 4.193886051943636,
+        "min_cosine": 0.9982986841943113,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.67
+      },
+      {
+        "layer": 18,
+        "pass": 0,
+        "relative_l2": 0.0038784472611974154,
+        "worst_position_relative_l2": 0.061356935198722144,
+        "max_abs_difference": 0.308754026889801,
+        "reference_rms": 0.4917518073256776,
+        "min_cosine": 0.9981274397207784,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.59
+      },
+      {
+        "layer": 20,
+        "pass": 0,
+        "relative_l2": 0.0003401050714548618,
+        "worst_position_relative_l2": 0.0005140722529915866,
+        "max_abs_difference": 0.012027740478515625,
+        "reference_rms": 1.215907226511761,
+        "min_cosine": 0.9999998731357403,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.75
+      },
+      {
+        "layer": 23,
+        "pass": 0,
+        "relative_l2": 0.00021502897839918242,
+        "worst_position_relative_l2": 0.0006479105912333169,
+        "max_abs_difference": 0.04901123046875,
+        "reference_rms": 3.328109039611136,
+        "min_cosine": 0.999999883233133,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.64
+      }
+    ],
+    "seconds": 175.5,
+    "gpu_memory_peak_gib": [
+      8.687,
+      9.924
+    ],
+    "thresholds": null,
+    "gated": false,
+    "above_thresholds": []
+  }
+}

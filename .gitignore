@@ -2,4 +2,4 @@
 __pycache__/
 .pytest_cache/
 # What GPU runs fetch back.
-gpu-runs/
+/gpu-runs/

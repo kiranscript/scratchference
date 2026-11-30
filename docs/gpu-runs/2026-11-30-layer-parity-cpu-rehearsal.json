@@ -1,0 +1,321 @@
+{
+  "run_id": "20261130-194737-2184",
+  "commit": "ce1c032a8b86295179260708d6211bd98155afbe",
+  "uncommitted_changes": false,
+  "device": "cpu",
+  "status": "passed",
+  "stages": [
+    {
+      "name": "disk preflight",
+      "status": "passed",
+      "seconds": 0.0,
+      "free_gb": 2698.4
+    },
+    {
+      "name": "internet preflight",
+      "status": "passed",
+      "seconds": 0.5
+    },
+    {
+      "name": "install",
+      "status": "passed",
+      "seconds": 90.8
+    },
+    {
+      "name": "preflights",
+      "status": "passed",
+      "seconds": 0.0
+    },
+    {
+      "name": "download",
+      "status": "passed",
+      "seconds": 112.3
+    },
+    {
+      "name": "layer parity",
+      "status": "passed",
+      "seconds": 725.5
+    }
+  ],
+  "environment": {
+    "python": "3.12.3",
+    "torch": "2.14.1+cu126",
+    "cuda": "12.6",
+    "free_disk_gb_after_install": 2691.5
+  },
+  "checkpoint": {
+    "repo": "thinkingmachines/Inkling-2-Mini",
+    "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+    "file": "model-00001-of-00001.safetensors",
+    "bytes": 19526019168
+  },
+  "layer_parity": {
+    "engine": {
+      "device": "cpu",
+      "compute_dtype": "torch.float32"
+    },
+    "reference": "FP32 on the CPU",
+    "passage_tokens": 339,
+    "load_seconds": 6.8,
+    "gpu_memory_after_loading_gib": null,
+    "cases": [
+      {
+        "layer": 0,
+        "pass": 0,
+        "relative_l2": 2.1868154805090634e-07,
+        "worst_position_relative_l2": 4.1511734279856606e-07,
+        "change_relative_l2": 9.332944304751727e-08,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.4491868434538276,
+        "min_cosine": 0.9999999999999404,
+        "top1_agreement": 1.0,
+        "reference_seconds": 10.88
+      },
+      {
+        "layer": 1,
+        "pass": 0,
+        "relative_l2": 1.9204340256511756e-07,
+        "worst_position_relative_l2": 3.7372343496372053e-07,
+        "change_relative_l2": 2.556035873233315e-07,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 1.2510564373904616,
+        "min_cosine": 0.9999999999999459,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.22
+      },
+      {
+        "layer": 5,
+        "pass": 0,
+        "relative_l2": 1.493441420159632e-07,
+        "worst_position_relative_l2": 2.840413843923786e-07,
+        "change_relative_l2": 2.7534478804814163e-07,
+        "max_abs_difference": 6.103515625e-05,
+        "reference_rms": 9.120995797649774,
+        "min_cosine": 0.9999999999999654,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.31
+      },
+      {
+        "layer": 6,
+        "pass": 0,
+        "relative_l2": 2.123187599424044e-07,
+        "worst_position_relative_l2": 3.750232659246549e-07,
+        "change_relative_l2": 1.0216555860179977e-08,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 0.4317853567927527,
+        "min_cosine": 0.999999999999954,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.3
+      },
+      {
+        "layer": 6,
+        "pass": 1,
+        "relative_l2": 1.634537006137977e-07,
+        "worst_position_relative_l2": 2.8766937925637353e-07,
+        "change_relative_l2": 1.471413981273871e-08,
+        "max_abs_difference": 1.1444091796875e-05,
+        "reference_rms": 0.8067162090790145,
+        "min_cosine": 0.999999999999958,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.28
+      },
+      {
+        "layer": 6,
+        "pass": 2,
+        "relative_l2": 1.6415977309259193e-07,
+        "worst_position_relative_l2": 3.298458596505877e-07,
+        "change_relative_l2": 1.965661792051018e-08,
+        "max_abs_difference": 1.1444091796875e-05,
+        "reference_rms": 1.0722343093573408,
+        "min_cosine": 0.9999999999999595,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.3
+      },
+      {
+        "layer": 7,
+        "pass": 0,
+        "relative_l2": 2.1042863916418132e-07,
+        "worst_position_relative_l2": 3.732480729200562e-07,
+        "change_relative_l2": 3.741478109462692e-07,
+        "max_abs_difference": 5.7220458984375e-06,
+        "reference_rms": 0.8025000811042764,
+        "min_cosine": 0.9999999999999329,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.36
+      },
+      {
+        "layer": 7,
+        "pass": 1,
+        "relative_l2": 1.4805430282540758e-07,
+        "worst_position_relative_l2": 2.7840743666234105e-07,
+        "change_relative_l2": 3.076142782315587e-07,
+        "max_abs_difference": 1.1444091796875e-05,
+        "reference_rms": 1.3837010584263456,
+        "min_cosine": 0.9999999999999677,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.28
+      },
+      {
+        "layer": 7,
+        "pass": 2,
+        "relative_l2": 1.3572125015788417e-07,
+        "worst_position_relative_l2": 2.1594952003418488e-07,
+        "change_relative_l2": 2.9695398441975583e-07,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 1.7801400551913604,
+        "min_cosine": 0.999999999999976,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.29
+      },
+      {
+        "layer": 11,
+        "pass": 0,
+        "relative_l2": 2.4686844282270034e-07,
+        "worst_position_relative_l2": 5.862877487154638e-07,
+        "change_relative_l2": 4.923010395069989e-07,
+        "max_abs_difference": 3.0517578125e-05,
+        "reference_rms": 4.33334188549798,
+        "min_cosine": 0.9999999999998328,
+        "top1_agreement": 1.0,
+        "reference_seconds": 12.06
+      },
+      {
+        "layer": 11,
+        "pass": 1,
+        "relative_l2": 2.172261565707917e-07,
+        "worst_position_relative_l2": 3.3124023915464774e-07,
+        "change_relative_l2": 4.969460300488151e-07,
+        "max_abs_difference": 1.52587890625e-05,
+        "reference_rms": 4.3865378596496685,
+        "min_cosine": 0.9999999999999458,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.68
+      },
+      {
+        "layer": 11,
+        "pass": 2,
+        "relative_l2": 1.766954377124999e-07,
+        "worst_position_relative_l2": 3.008700418520312e-07,
+        "change_relative_l2": 4.5550520256604585e-07,
+        "max_abs_difference": 1.52587890625e-05,
+        "reference_rms": 4.614023525079633,
+        "min_cosine": 0.9999999999999566,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.37
+      },
+      {
+        "layer": 13,
+        "pass": 0,
+        "relative_l2": 3.180617573766012e-07,
+        "worst_position_relative_l2": 6.29503332913266e-07,
+        "change_relative_l2": 4.7151909967546356e-07,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.44794571239454245,
+        "min_cosine": 0.9999999999998024,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.25
+      },
+      {
+        "layer": 13,
+        "pass": 1,
+        "relative_l2": 2.861000754078287e-07,
+        "worst_position_relative_l2": 4.2944179904536536e-07,
+        "change_relative_l2": 4.370456447687074e-07,
+        "max_abs_difference": 2.86102294921875e-06,
+        "reference_rms": 0.5264331486659737,
+        "min_cosine": 0.9999999999999163,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.46
+      },
+      {
+        "layer": 13,
+        "pass": 2,
+        "relative_l2": 2.6471485667139583e-07,
+        "worst_position_relative_l2": 4.5657948851237947e-07,
+        "change_relative_l2": 4.1281316631729055e-07,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.5830093314569917,
+        "min_cosine": 0.9999999999999062,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.22
+      },
+      {
+        "layer": 17,
+        "pass": 0,
+        "relative_l2": 1.2600869402819283e-07,
+        "worst_position_relative_l2": 3.3054837376730913e-07,
+        "change_relative_l2": 1.8381368032161027e-07,
+        "max_abs_difference": 6.103515625e-05,
+        "reference_rms": 4.634535355358622,
+        "min_cosine": 0.9999999999999756,
+        "top1_agreement": 1.0,
+        "reference_seconds": 10.96
+      },
+      {
+        "layer": 17,
+        "pass": 1,
+        "relative_l2": 1.371122745377473e-07,
+        "worst_position_relative_l2": 2.983366754839197e-07,
+        "change_relative_l2": 2.2758825235519668e-07,
+        "max_abs_difference": 6.103515625e-05,
+        "reference_rms": 4.6195611975947,
+        "min_cosine": 0.9999999999999584,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.21
+      },
+      {
+        "layer": 17,
+        "pass": 2,
+        "relative_l2": 1.930524349023726e-07,
+        "worst_position_relative_l2": 3.2673544956372804e-07,
+        "change_relative_l2": 2.964059577515555e-07,
+        "max_abs_difference": 3.0517578125e-05,
+        "reference_rms": 4.191247924858305,
+        "min_cosine": 0.999999999999951,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.33
+      },
+      {
+        "layer": 18,
+        "pass": 0,
+        "relative_l2": 4.136797900747435e-07,
+        "worst_position_relative_l2": 6.403878011022214e-07,
+        "change_relative_l2": 4.805474583007289e-08,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.4917860160113803,
+        "min_cosine": 0.9999999999998501,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.11
+      },
+      {
+        "layer": 20,
+        "pass": 0,
+        "relative_l2": 2.5442512821175934e-07,
+        "worst_position_relative_l2": 5.09833346420293e-07,
+        "change_relative_l2": 3.9490300251904226e-07,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 1.2161289247291145,
+        "min_cosine": 0.999999999999913,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.22
+      },
+      {
+        "layer": 23,
+        "pass": 0,
+        "relative_l2": 1.6755006556851892e-07,
+        "worst_position_relative_l2": 3.528814562197686e-07,
+        "change_relative_l2": 2.6355649900472487e-07,
+        "max_abs_difference": 3.814697265625e-05,
+        "reference_rms": 3.3213086359046993,
+        "min_cosine": 0.9999999999999584,
+        "top1_agreement": 1.0,
+        "reference_seconds": 11.06
+      }
+    ],
+    "seconds": 704.0,
+    "gpu_memory_peak_gib": null,
+    "thresholds": null,
+    "gated": false,
+    "above_thresholds": []
+  }
+}
