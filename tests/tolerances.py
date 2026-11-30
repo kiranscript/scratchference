@@ -8,7 +8,8 @@ LAYER_PARITY_MAX_ABS_DIFF = 1e-4
 # Messages on the tiny config: max absolute difference, FP32 on CPU.
 MESSAGE_PARITY_MAX_ABS_DIFF = 1e-4
 
-# Whole-model prefill logits on the tiny config: max absolute difference, FP32 on CPU.
+# Whole-model logits on the tiny config, run in one go or in pieces through the cache: max absolute difference, FP32
+# on CPU.
 MODEL_PARITY_MAX_ABS_DIFF = 1e-4
 
 # Whole-model logits on the tiny config with the large matmuls in a lower precision, against the FP32 reference.

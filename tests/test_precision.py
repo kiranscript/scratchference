@@ -6,8 +6,9 @@ from tiny import engine_config, prompt
 from tolerances import LOW_PRECISION_MODEL_MAX_ABS_DIFF, MODEL_PARITY_MAX_ABS_DIFF
 from transformers import Inkling2LoopForCausalLM
 
+from scratchference.cache import Cache
 from scratchference.loading import Placement, load_model
-from scratchference.model import NonFiniteLogitsError, forward_model
+from scratchference.model import NonFiniteLogitsError, forward_model, prefill
 
 
 @pytest.fixture(scope="module")
@@ -92,3 +93,31 @@ def test_only_matmul_weights_follow_the_compute_precision(stored_precision_check
     for query in [global_layer.attn_query, global_layer.mlp_query, global_layer.message_queries, model.output_query]:
         assert query.dtype == torch.float32
     assert {weight.dtype for weight in global_layer.experts.float_weights([0])} == {torch.float16}
+
+
+# The cache keeps keys and values in the compute precision, which is what makes a long context fit.
+@pytest.mark.parametrize("compute_dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+def test_cached_keys_and_values_are_in_the_compute_precision(stored_precision_checkpoint, compute_dtype):
+    config = engine_config()
+    model = load_model(stored_precision_checkpoint, config, Placement(compute_dtype=compute_dtype))
+    cache = Cache(config)
+
+    prefill(config, model, prompt(), cache)
+
+    for layer_index, pass_index in [(0, 0), (3, 2)]:
+        entry = cache.layer(layer_index, pass_index)
+        new = torch.zeros(1, 2, 0, config.head_dim, dtype=compute_dtype)
+        assert {x.dtype for x in entry.extend_keys_values(new, new)} == {compute_dtype}
+
+
+def test_decoding_in_fp16_stays_close_to_the_reference(stored_precision_checkpoint, reference_logits):
+    config = engine_config(prefill_chunk_size=5)
+    model = load_model(stored_precision_checkpoint, config, Placement(compute_dtype=torch.float16))
+    cache = Cache(config)
+    first = prefill(config, model, prompt()[:, :7], cache)
+
+    rest = [forward_model(config, model, token, cache) for token in prompt()[:, 7:].split(1, dim=1)]
+
+    logits = torch.cat([first, *rest], dim=1)
+    expected = reference_logits[:, 6:]
+    assert (logits - expected).abs().max().item() <= LOW_PRECISION_MODEL_MAX_ABS_DIFF[torch.float16]
