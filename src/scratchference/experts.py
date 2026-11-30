@@ -1,27 +1,92 @@
-"""Expert weights: the only place that knows how they are stored and how gate and up rows are laid out."""
+"""Expert weights: the only place that knows how they are stored and how gate and up rows are laid out.
 
+The checkpoint also declares activation quantization. Like the reference, the engine ignores it.
+"""
+
+from dataclasses import dataclass
+
+import torch
 from torch import Tensor
 
+# The 4-bit float E2M1, indexed by its code. The top bit is the sign.
+E2M1_VALUES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0)
 
-class PlainExperts:
-    """The expert weights of one physical layer, stored as plain floats.
+
+@dataclass
+class PlainWeight:
+    """[experts, rows, columns] plain floats."""
+
+    weight: Tensor
+
+    def decode(self, experts: list[int]) -> Tensor:
+        return self.weight[experts]
+
+
+@dataclass
+class NVFP4Weight:
+    """E2M1 codes, one FP8 E4M3 scale per 16 values of a row, and one factor per expert."""
+
+    weight: Tensor  # [experts, rows, columns / 2] bytes: two codes each, the even column in the low nibble
+    scale: Tensor  # [experts, rows, columns / 16] FP8 E4M3
+    amax: Tensor  # [experts]
+    outer_scale_denominator: Tensor  # [1]
+
+    def decode(self, experts: list[int]) -> Tensor:
+        packed = self.weight[experts]
+        codes = torch.stack([packed & 0xF, packed >> 4], dim=-1).flatten(-2)
+        values = torch.tensor(E2M1_VALUES, device=packed.device)[codes.long()]
+        values = values.unflatten(-1, (-1, 16)) * self.scale[experts].float().unsqueeze(-1)
+        factor = self.amax[experts].float() / self.outer_scale_denominator.float()
+        return values.flatten(-2) * factor[:, None, None]
+
+
+@dataclass
+class MXFP8Weight:
+    """FP8 E4M3 values with one power-of-two scale, 2^(scale - 127), per block of 1 row x 32 columns.
+
+    The checkpoint's quantization config says the blocks are 32 x 32, but a scale is stored for every row.
+    """
+
+    weight: Tensor  # [experts, rows, columns] FP8 E4M3
+    scale: Tensor  # [experts, rows, columns / 32] bytes
+
+    def decode(self, experts: list[int]) -> Tensor:
+        values = self.weight[experts].float().unflatten(-1, (-1, 32))
+        # To float before subtracting, as the stored bytes are unsigned.
+        scale = torch.exp2(self.scale[experts].float() - 127)
+        return (values * scale.unsqueeze(-1)).flatten(-2)
+
+
+Weight = PlainWeight | NVFP4Weight | MXFP8Weight
+
+
+@dataclass
+class Experts:
+    """The expert weights of one physical layer, kept as stored and decoded only for the experts asked for.
 
     `w13` is [experts, 2 * intermediate, hidden], with gate and up rows alternating as in the checkpoint.
     `w2` is [experts, hidden, intermediate].
     """
 
-    def __init__(self, w13: Tensor, w2: Tensor):
-        self.w13 = w13
-        self.w2 = w2
+    w13: Weight
+    w2: Weight
 
     @classmethod
-    def take(cls, weights: dict[str, Tensor]) -> "PlainExperts":
+    def take(cls, weights: dict[str, Tensor]) -> "Experts":
         """Remove the expert tensors from a layer's checkpoint tensors and wrap them."""
-        if "mlp.experts.w13_weight_scale" in weights:
-            raise NotImplementedError("quantized expert weights are not supported")
-        return cls(weights.pop("mlp.experts.w13_weight"), weights.pop("mlp.experts.w2_weight"))
+        return cls(_take_weight(weights, "mlp.experts.w13_weight"), _take_weight(weights, "mlp.experts.w2_weight"))
 
     def float_weights(self, experts: list[int]) -> tuple[Tensor, Tensor, Tensor]:
         """Gate and up [chosen, intermediate, hidden] and down [chosen, hidden, intermediate] weights."""
-        w13 = self.w13[experts]
-        return w13[:, 0::2], w13[:, 1::2], self.w2[experts]
+        w13 = self.w13.decode(experts)
+        return w13[:, 0::2], w13[:, 1::2], self.w2.decode(experts)
+
+
+def _take_weight(weights: dict[str, Tensor], name: str) -> Weight:
+    """The format shows in which tensors come with the weight, as in the reference's loader."""
+    weight, scale = weights.pop(name), weights.pop(f"{name}_scale", None)
+    if scale is None:
+        return PlainWeight(weight)
+    if f"{name}_amax" not in weights:
+        return MXFP8Weight(weight, scale)
+    return NVFP4Weight(weight, scale, weights.pop(f"{name}_amax"), weights.pop(f"{name}_outer_scale_denominator"))
