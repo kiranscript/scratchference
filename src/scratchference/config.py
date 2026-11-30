@@ -29,6 +29,13 @@ class Config:
     route_scale: float = 8.0
     mlp_gate_softcap: float = 4.0
     mlp_up_softcap: float = 25.0
+    # The engine's own limits, which the reference's config lacks.
+    # The most tokens a sequence may have. Global layers set aside cache room for this many.
+    max_context_length: int = 32768
+    # The most tokens `prefill` runs through the model at once, which bounds its scratch memory. The budget at the
+    # context cap is 2.5 GiB per GPU beyond the weights and the cache. A global layer's attention needs the most:
+    # about 1.6 GiB for a chunk of 256 in FP32.
+    prefill_chunk_size: int = 256
 
     def __post_init__(self):
         block = self.n_layers_per_attn_res_block
