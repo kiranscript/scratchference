@@ -22,8 +22,8 @@ DATASET = "scratchference-working-copy"
 KERNEL, KERNEL_TITLE = "scratchference-gpu-run", "scratchference gpu run"
 ACCELERATOR = "NvidiaTeslaT4"  # Kaggle's name for GPU T4×2
 RESULTS_DIRECTORY = "gpu-runs"
-# A layer-parity run takes about 0.15 h. With less quota left than this, it could be cut off.
-MINIMUM_GPU_HOURS = 0.25
+# A whole run takes up to about 3 h, most of it in the transcript. With less quota left than this, it could be cut off.
+MINIMUM_GPU_HOURS = 3.0
 DATASET_MINUTES = 15
 # How long the job may wait for a machine, on top of the time it may run.
 QUEUE_HOURS = 1.0
@@ -38,7 +38,7 @@ class GPURunError(Exception):
 class Options:
     root: Path  # the repo, whose working copy is uploaded and where the results land
     device: str = "cuda"  # "cpu" rehearses the job on a machine without a GPU, which uses no GPU quota
-    timeout_hours: float = 1.5  # Kaggle stops the job after this long
+    timeout_hours: float = 5.0  # Kaggle stops the job after this long
     poll_seconds: float = 30
     kaggle: tuple[str, ...] = ("kaggle",)
 

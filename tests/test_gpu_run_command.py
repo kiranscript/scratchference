@@ -8,6 +8,7 @@ import textwrap
 
 import pytest
 
+from gpu_run.__main__ import summary
 from gpu_run.local import GPURunError, Options, start_gpu_run
 from gpu_run.working_copy import pack
 
@@ -193,6 +194,28 @@ def test_a_setup_problem_or_failed_stage_stops_the_run_with_a_message(repo, tmp_
 
     with pytest.raises(GPURunError, match=message):
         run(repo, kaggle)
+
+
+def test_the_summary_shows_what_the_run_measured():
+    report = {
+        "stages": [{"name": "transcript", "status": "passed", "seconds": 2.0}],
+        "perplexity": {
+            "short": {"perplexity": 11.25, "predicted_tokens": 999, "from_position": 0},
+            "long_context": {"perplexity": 7.5, "predicted_tokens": 4000, "from_position": 8192},
+            "thresholds": None,
+            "gated": False,
+            "above_thresholds": [],
+        },
+        "context_cap": {"tokens": 32768, "gpu_memory": [{"peak": 11.1, "scratch": 1.9}, {"peak": 11.7, "scratch": 1.8}]},
+        "tokens_per_second": {"prefill_at_context_cap": 22.5, "transcript_prefill": 4.0, "decode": 0.81},
+        "transcript": [{"name": "coding", "new_tokens": 512, "finish": "token limit"}],
+    }
+
+    text = summary(report)
+
+    for shown in ("11.25", "7.5", "from position 8192", "not gated", "32768", "11.1", "11.7", "1.9", "22.5", "0.81"):
+        assert shown in text, shown
+    assert "coding" in text and "token limit" in text
 
 
 def test_nothing_is_uploaded_without_quota(repo, tmp_path):

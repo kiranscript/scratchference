@@ -14,12 +14,18 @@ import shutil
 import time
 import traceback
 from collections.abc import Callable
+from functools import cached_property
 from pathlib import Path
 
 import torch
 
+from scratchference.config import Config
+
 ROOT = Path(__file__).resolve().parent.parent
-PASSAGE = ROOT / "gpu_run" / "passages" / "layer_parity.txt"
+PASSAGES = ROOT / "gpu_run" / "passages"
+PASSAGE = PASSAGES / "layer_parity.txt"
+SHORT_PASSAGE = PASSAGES / "perplexity_short.txt"
+LONG_PASSAGE = PASSAGES / "perplexity_long.txt"
 # The checkpoint's repo, revision and file are pinned here, for the fixtures and the runs alike.
 CHECKPOINT_PIN = ROOT / "tests" / "fixtures" / "experts" / "manifest.json"
 TOLERANCES = ROOT / "tests" / "tolerances.py"
@@ -34,6 +40,24 @@ LAYER_PARITY_CASES = [
     *[(layer, pass_index) for layer in (6, 7, 11, 13, 17) for pass_index in (0, 1, 2)],
     *[(layer, 0) for layer in (18, 20, 23)],
 ]
+
+
+@dataclasses.dataclass(frozen=True)
+class Sizes:
+    """How much the stages after layer parity run. The defaults are the whole run. None means all of a passage, or a
+    prompt's own limit.
+    """
+
+    short_passage: int | None = None
+    long_passage: int | None = None
+    # The long passage's perplexity counts the predictions made from this position on, where global layers log-scale.
+    long_context_from: int = Config.log_scaling_n_floor
+    context: int = Config.max_context_length
+    max_new_tokens: int | None = None
+
+
+# The CPU rehearsal runs every stage on a little text: in FP32 on a CPU, the whole of it would take days.
+REHEARSAL = Sizes(short_passage=64, long_passage=96, long_context_from=64, context=128, max_new_tokens=4)
 
 
 class StageFailed(Exception):
@@ -110,23 +134,78 @@ def judge(measured: dict, cases: list[dict], thresholds: dict | None, accepted: 
     """Record in `measured` how the layer-parity `cases` stand against the thresholds, and fail if they gate and some
     case is above them. They gate only once the developer has accepted them, and only on the GPUs they were set for.
     """
+    _gate(measured, "layer parity", exceeded(cases, thresholds or {}), thresholds, accepted, device)
+
+
+def judge_perplexity(measured: dict, thresholds: dict[str, float] | None, accepted: bool, device: str) -> None:
+    """As `judge`, for the perplexities in `measured`, one per passage, each with the largest it may be."""
+    above = [
+        f"{passage}: perplexity is {measured[passage]['perplexity']:.4g}, above {limit:g}"
+        for passage, limit in (thresholds or {}).items()
+        if not measured[passage]["perplexity"] <= limit
+    ]
+    _gate(measured, "perplexity", above, thresholds, accepted, device)
+
+
+def _gate(measured: dict, what: str, above: list[str], thresholds, accepted: bool, device: str) -> None:
     gated = bool(thresholds and accepted and device == "cuda")
-    above = exceeded(cases, thresholds or {})
     measured |= {"thresholds": thresholds, "gated": gated, "above_thresholds": above}
     if gated and above:
-        raise StageFailed("layer parity is above its accepted thresholds: " + "; ".join(above))
+        raise StageFailed(f"{what} is above its accepted thresholds: " + "; ".join(above))
+
+
+def judge_scratch(measured: dict, budget: float) -> None:
+    """Fail if prefilling to the context cap needed more scratch memory on a GPU than the budget, in GiB."""
+    for gpu, memory in enumerate(measured["gpu_memory"] or []):
+        if not memory["scratch"] <= budget:
+            raise StageFailed(
+                f"on GPU {gpu}, prefill took {memory['scratch']:g} GiB of scratch memory, over the budget of "
+                f"{budget:g} GiB: lower Config.prefill_chunk_size"
+            )
 
 
 class Job:
     """The stages of one run. `device` is "cuda" on the T4s, or "cpu" to rehearse the job without GPU quota."""
 
-    def __init__(self, scratch: Path, device: str):
+    def __init__(self, scratch: Path, device: str, results: Path, sizes: Sizes = Sizes()):
         self.device = device
         self.checkpoint_directory = scratch / "checkpoint"
+        # The report. The transcript goes beside it, so that it is fetched with it.
+        self.results = results
+        self.sizes = sizes
         self.pin = json.loads(CHECKPOINT_PIN.read_text())
 
     def stages(self) -> list[Stage]:
-        return [("preflights", self.preflights), ("download", self.download), ("layer parity", self.layer_parity)]
+        return [
+            ("preflights", self.preflights),
+            ("download", self.download),
+            ("layer parity", self.layer_parity),
+            ("perplexity", self.perplexity),
+            ("context cap", self.context_cap),
+            ("transcript", self.transcript),
+        ]
+
+    @cached_property
+    def placement(self):
+        from scratchference.loading import Placement
+
+        if self.device == "cuda":
+            return Placement("cuda:0", "cuda:1", split=13, compute_dtype=torch.float16)
+        return Placement()
+
+    @cached_property
+    def engine(self):
+        """The config and the engine's model of the real checkpoint, loaded by the first stage that needs them."""
+        from scratchference.loading import load_model
+
+        config = Config()
+        return config, load_model(self.checkpoint_directory / self.pin["file"], config, self.placement)
+
+    @cached_property
+    def chat(self):
+        from scratchference.chat import ChatTokenizer
+
+        return ChatTokenizer(self.checkpoint_directory)
 
     def preflights(self, report: dict) -> None:
         environment = {"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda}
@@ -153,7 +232,7 @@ class Job:
 
         repo, revision, checkpoint = (self.pin[key] for key in ("repo", "revision", "file"))
         report["checkpoint"] = {"repo": repo, "revision": revision, "file": checkpoint}
-        for name in (checkpoint, "config.json", "tokenizer.json"):
+        for name in (checkpoint, "config.json", "tokenizer.json", "chat_template.jinja"):
             try:
                 expected = get_hf_file_metadata(hf_hub_url(repo, name, revision=revision), token=False).size
                 path = Path(
@@ -172,28 +251,19 @@ class Job:
                 report["checkpoint"]["bytes"] = expected
 
     def layer_parity(self, report: dict) -> None:
-        from tokenizers import Tokenizer
         from transformers import AutoConfig
 
         from gpu_run.layer_parity import Case, measure_layer_parity
-        from scratchference.config import Config
-        from scratchference.loading import Placement, load_model
 
-        config = Config()
         reference_config = AutoConfig.from_pretrained(self.checkpoint_directory).text_config
-        check_configs_agree(config, reference_config)
-        tokenizer = Tokenizer.from_file(str(self.checkpoint_directory / "tokenizer.json"))
-        token_ids = torch.tensor([tokenizer.encode(PASSAGE.read_text(), add_special_tokens=False).ids])
-        if self.device == "cuda":
-            placement = Placement("cuda:0", "cuda:1", split=13, compute_dtype=torch.float16)
-        else:
-            placement = Placement()
+        check_configs_agree(Config(), reference_config)
+        token_ids = torch.tensor([self.chat.encode(PASSAGE.read_text(encoding="utf-8"))])
         checkpoint = self.checkpoint_directory / self.pin["file"]
 
         started = time.monotonic()
-        model = load_model(checkpoint, config, placement)
+        config, model = self.engine
         measured = report["layer_parity"] = {
-            "engine": {"device": self.device, "compute_dtype": str(placement.compute_dtype)},
+            "engine": {"device": self.device, "compute_dtype": str(self.placement.compute_dtype)},
             "reference": "FP32 on the CPU",
             "passage_tokens": token_ids.shape[1],
             "load_seconds": round(time.monotonic() - started, 1),
@@ -208,6 +278,50 @@ class Job:
         tolerances = load_tolerances()
         thresholds = tolerances.REAL_LAYER_PARITY_THRESHOLDS
         judge(measured, measured["cases"], thresholds, tolerances.REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED, self.device)
+
+    def perplexity(self, report: dict) -> None:
+        from gpu_run.perplexity import measure_perplexity
+
+        config, model = self.engine
+        measured = report["perplexity"] = {}
+        passages = [
+            ("short", SHORT_PASSAGE, self.sizes.short_passage, 0),
+            ("long_context", LONG_PASSAGE, self.sizes.long_passage, self.sizes.long_context_from),
+        ]
+        for name, passage, limit, from_position in passages:
+            token_ids = self.chat.encode(passage.read_text(encoding="utf-8"))[:limit]
+            measured[name] = {"passage": passage.name} | measure_perplexity(config, model, token_ids, from_position)
+            print(f"{name}: perplexity {measured[name]['perplexity']:.4g}", flush=True)
+        tolerances = load_tolerances()
+        thresholds = tolerances.PERPLEXITY_THRESHOLDS
+        judge_perplexity(measured, thresholds, tolerances.PERPLEXITY_THRESHOLDS_ACCEPTED, self.device)
+
+    def context_cap(self, report: dict) -> None:
+        from gpu_run.context_cap import prefill_to_cap
+
+        config, model = self.engine
+        config = dataclasses.replace(config, max_context_length=self.sizes.context)
+        # The long passage, over and over: real text, so that tokens go to experts as they usually would.
+        text_ids = self.chat.encode(LONG_PASSAGE.read_text(encoding="utf-8"))
+        measured = report["context_cap"] = prefill_to_cap(config, model, text_ids)
+        report.setdefault("tokens_per_second", {})["prefill_at_context_cap"] = measured["tokens_per_second"]
+        print(f"{measured['tokens']} tokens in {measured['seconds']} s, GPU memory {measured['gpu_memory']}")
+        measured["scratch_budget_gib"] = load_tolerances().SCRATCH_BUDGET_GIB
+        judge_scratch(measured, measured["scratch_budget_gib"])
+
+    def transcript(self, report: dict) -> None:
+        from gpu_run.transcript import PROMPTS, fixed_prompts, tokens_per_second, write_transcript
+
+        config, model = self.engine
+        prompts = fixed_prompts(PROMPTS)
+        if self.sizes.max_new_tokens is not None:
+            prompts = [dataclasses.replace(p, max_new_tokens=self.sizes.max_new_tokens) for p in prompts]
+        path = self.results.parent / "transcript.md"
+        report["transcript"] = write_transcript(config, model, self.chat, prompts, path)
+        speed = tokens_per_second(report["transcript"])
+        report.setdefault("tokens_per_second", {}).update(
+            transcript_prefill=speed["prefill"], decode=speed["decode"]
+        )
 
 
 def check_configs_agree(config, reference_config) -> None:
@@ -244,7 +358,8 @@ def main() -> None:
     parser.add_argument("--scratch", type=Path, required=True, help="a directory on temporary disk")
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
     arguments = parser.parse_args()
-    job = Job(arguments.scratch, arguments.device)
+    sizes = Sizes() if arguments.device == "cuda" else REHEARSAL
+    job = Job(arguments.scratch, arguments.device, arguments.results, sizes)
     if not run_stages(job.stages(), arguments.results):
         raise SystemExit(1)
 
