@@ -1,0 +1,114 @@
+{
+ "repo": "thinkingmachines/Inkling-2-Mini",
+ "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+ "file": "model-00001-of-00001.safetensors",
+ "header_length": 148408,
+ "fixtures": {
+  "nvfp4_layer0.safetensors": {
+   "model.llm.layers.0.mlp.experts.w13_weight": {
+    "dtype": "U8",
+    "shape": [2, 4, 1152],
+    "experts": [3, 7],
+    "rows": [10, 14],
+    "source_shape": [128, 2304, 1152],
+    "source_data_offsets": [9206310048, 9546048672],
+    "byte_ranges": [[9214432608, 9214437216], [9225049440, 9225054048]]
+   },
+   "model.llm.layers.0.mlp.experts.w13_weight_scale": {
+    "dtype": "F8_E4M3",
+    "shape": [2, 4, 144],
+    "experts": [3, 7],
+    "rows": [10, 14],
+    "source_shape": [128, 2304, 144],
+    "source_data_offsets": [3855426720, 3897894048],
+    "byte_ranges": [[3856571904, 3856572480], [3857899008, 3857899584]]
+   },
+   "model.llm.layers.0.mlp.experts.w13_weight_amax": {
+    "dtype": "F32",
+    "shape": [2],
+    "experts": [3, 7],
+    "source_shape": [128],
+    "source_data_offsets": [516096, 516608],
+    "byte_ranges": [[664524, 664528], [664540, 664544]]
+   },
+   "model.llm.layers.0.mlp.experts.w13_weight_outer_scale_denominator": {
+    "dtype": "F32",
+    "shape": [1],
+    "source_shape": [1],
+    "source_data_offsets": [516608, 516612],
+    "byte_ranges": [[665024, 665028]]
+   },
+   "model.llm.layers.0.mlp.experts.w2_weight": {
+    "dtype": "U8",
+    "shape": [2, 2, 576],
+    "experts": [3, 7],
+    "rows": [10, 12],
+    "source_shape": [128, 2304, 576],
+    "source_data_offsets": [9546048672, 9715917984],
+    "byte_ranges": [[9550184160, 9550185312], [9555492576, 9555493728]]
+   },
+   "model.llm.layers.0.mlp.experts.w2_weight_scale": {
+    "dtype": "F8_E4M3",
+    "shape": [2, 2, 72],
+    "experts": [3, 7],
+    "rows": [10, 12],
+    "source_shape": [128, 2304, 72],
+    "source_data_offsets": [3897894048, 3919127712],
+    "byte_ranges": [[3898540848, 3898540992], [3899204400, 3899204544]]
+   },
+   "model.llm.layers.0.mlp.experts.w2_weight_amax": {
+    "dtype": "F32",
+    "shape": [2],
+    "experts": [3, 7],
+    "source_shape": [128],
+    "source_data_offsets": [516612, 517124],
+    "byte_ranges": [[665040, 665044], [665056, 665060]]
+   },
+   "model.llm.layers.0.mlp.experts.w2_weight_outer_scale_denominator": {
+    "dtype": "F32",
+    "shape": [1],
+    "source_shape": [1],
+    "source_data_offsets": [517124, 517128],
+    "byte_ranges": [[665540, 665544]]
+   }
+  },
+  "mxfp8_layer20.safetensors": {
+   "model.llm.layers.20.mlp.experts.w13_weight": {
+    "dtype": "F8_E4M3",
+    "shape": [2, 4, 2304],
+    "experts": [3, 7],
+    "rows": [10, 14],
+    "source_shape": [128, 2304, 2304],
+    "source_data_offsets": [4683539616, 5363016864],
+    "byte_ranges": [[4699636320, 4699645536], [4720869984, 4720879200]]
+   },
+   "model.llm.layers.20.mlp.experts.w13_weight_scale": {
+    "dtype": "U8",
+    "shape": [2, 4, 72],
+    "experts": [3, 7],
+    "rows": [10, 14],
+    "source_shape": [128, 2304, 72],
+    "source_data_offsets": [15831213216, 15852446880],
+    "byte_ranges": [[15831860016, 15831860304], [15832523568, 15832523856]]
+   },
+   "model.llm.layers.20.mlp.experts.w2_weight": {
+    "dtype": "F8_E4M3",
+    "shape": [2, 2, 1152],
+    "experts": [3, 7],
+    "rows": [10, 12],
+    "source_shape": [128, 2304, 1152],
+    "source_data_offsets": [5363016864, 5702755488],
+    "byte_ranges": [[5371139424, 5371141728], [5381756256, 5381758560]]
+   },
+   "model.llm.layers.20.mlp.experts.w2_weight_scale": {
+    "dtype": "U8",
+    "shape": [2, 2, 36],
+    "experts": [3, 7],
+    "rows": [10, 12],
+    "source_shape": [128, 2304, 36],
+    "source_data_offsets": [15852446880, 15863063712],
+    "byte_ranges": [[15852844488, 15852844560], [15853176264, 15853176336]]
+   }
+  }
+ }
+}

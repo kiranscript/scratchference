@@ -8,7 +8,7 @@ from safetensors import safe_open
 from torch import Tensor
 
 from scratchference.config import Config
-from scratchference.experts import PlainExperts
+from scratchference.experts import Experts
 
 
 @dataclass
@@ -16,7 +16,7 @@ class PhysicalLayer:
     index: int
     # Keyed by the checkpoint's names, without the `model.llm.layers.{index}.` prefix.
     weights: dict[str, Tensor]
-    experts: PlainExperts
+    experts: Experts
     # Attention-residual queries. A global layer has three for its attention, [3, hidden] in query, key, value order.
     # Physical layer 0 has none for its attention input.
     attn_query: Tensor | None
@@ -37,7 +37,7 @@ def load_layer(checkpoint: str | PathLike, config: Config, index: int) -> Physic
         looped = config.loop_layer_index_start <= index < config.loop_layer_index_end
         message_queries = load_message_queries(file, index - config.loop_layer_index_start) if looped else None
 
-    experts = PlainExperts.take(weights)
+    experts = Experts.take(weights)
     return PhysicalLayer(index, weights, experts, attn_query, mlp_query, message_queries)
 
 

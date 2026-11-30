@@ -13,6 +13,12 @@ uv run pytest
 
 The tests build a tiny config in the reference, load its random weights into the engine and compare the two on the CPU. Tolerances are in [tests/tolerances.py](tests/tolerances.py).
 
+The expert-weight decoders are checked offline on small slices of the real checkpoint, whose byte ranges are pinned in [tests/fixtures/experts/manifest.json](tests/fixtures/experts/manifest.json). To fetch those ranges again and compare them with the committed slices:
+
+```sh
+REFETCH_FIXTURES=1 uv run pytest tests/test_expert_fixtures_live.py
+```
+
 ## Where it runs
 
 Develop and run fast tests locally on CPU. Run the real checkpoint on **Kaggle 2×T4**, the default target. The text model needs about 18.9 GB, so its layers are split across the two GPUs. T4s have no BF16 support, so the engine computes in FP16 and keeps norms, softmax and softcaps in FP32. A Colab L4 or A100 also works, on one GPU. A single 16 GB T4 is too small.
