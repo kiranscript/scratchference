@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from gpu_run import bootstrap
-from gpu_run.job import StageFailed, check_fp8_conversion, exceeded, run_stages
+from gpu_run.job import StageFailed, check_fp8_conversion, exceeded, judge, run_stages
 
 
 def passing(report):
@@ -95,6 +95,35 @@ def test_a_measurement_that_is_not_a_number_is_above_every_threshold():
     above = exceeded([{"layer": 1, "pass": 0, "relative_l2": float("nan")}], {"relative_l2": 1.0})
 
     assert len(above) == 1
+
+
+# Thresholds only gate once the developer has accepted them, so that a broken first run can't become the baseline.
+def test_proposed_thresholds_are_reported_and_do_not_gate():
+    measured = {}
+
+    judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=False, device="cuda")
+
+    assert measured["gated"] is False
+    assert measured["above_thresholds"] == ["layer 7 pass 2: relative_l2 is 0.003, above 0.002"]
+
+
+def test_accepted_thresholds_fail_the_run_that_exceeds_them():
+    measured = {}
+
+    with pytest.raises(StageFailed, match="layer 7 pass 2"):
+        judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=True, device="cuda")
+
+    assert measured["gated"] is True
+    judge({}, RESULTS, {"relative_l2": 0.004}, accepted=True, device="cuda")
+
+
+# The thresholds are for FP16 on a T4, and say nothing about the FP32 rehearsal.
+def test_the_cpu_rehearsal_is_never_gated():
+    measured = {}
+
+    judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=True, device="cpu")
+
+    assert measured["gated"] is False
 
 
 def packed_working_copy(directory, run_id):

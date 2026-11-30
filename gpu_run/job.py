@@ -106,6 +106,17 @@ def exceeded(results: list[dict], thresholds: dict[str, float]) -> list[str]:
     ]
 
 
+def judge(measured: dict, cases: list[dict], thresholds: dict | None, accepted: bool, device: str) -> None:
+    """Record in `measured` how the layer-parity `cases` stand against the thresholds, and fail if they gate and some
+    case is above them. They gate only once the developer has accepted them, and only on the GPUs they were set for.
+    """
+    gated = bool(thresholds and accepted and device == "cuda")
+    above = exceeded(cases, thresholds or {})
+    measured |= {"thresholds": thresholds, "gated": gated, "above_thresholds": above}
+    if gated and above:
+        raise StageFailed("layer parity is above its accepted thresholds: " + "; ".join(above))
+
+
 class Job:
     """The stages of one run. `device` is "cuda" on the T4s, or "cpu" to rehearse the job without GPU quota."""
 
@@ -188,21 +199,15 @@ class Job:
             "load_seconds": round(time.monotonic() - started, 1),
             "gpu_memory_after_loading_gib": gpu_memory_gib(self.device, torch.cuda.memory_allocated),
         }
-        tolerances = load_tolerances()
-        thresholds = tolerances.REAL_LAYER_PARITY_THRESHOLDS
-        accepted = tolerances.REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED
         started = time.monotonic()
         measured["cases"] = measure_layer_parity(
             config, model, checkpoint, reference_config, token_ids, [Case(*case) for case in LAYER_PARITY_CASES]
         )
         measured["seconds"] = round(time.monotonic() - started, 1)
         measured["gpu_memory_peak_gib"] = gpu_memory_gib(self.device, torch.cuda.max_memory_allocated)
-        # Thresholds for FP16 on a T4 say nothing about the FP32 rehearsal.
-        gated = bool(accepted and self.device == "cuda")
-        above = exceeded(measured["cases"], thresholds or {})
-        measured |= {"thresholds": thresholds, "gated": gated, "above_thresholds": above}
-        if gated and above:
-            raise StageFailed("layer parity is above its accepted thresholds: " + "; ".join(above))
+        tolerances = load_tolerances()
+        thresholds = tolerances.REAL_LAYER_PARITY_THRESHOLDS
+        judge(measured, measured["cases"], thresholds, tolerances.REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED, self.device)
 
 
 def check_configs_agree(config, reference_config) -> None:

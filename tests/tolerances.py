@@ -23,5 +23,16 @@ DECODER_MAX_RELATIVE_DIFF = 1e-6
 # Layer parity on the real checkpoint, in the GPU run: the engine's FP16 layer applications on a T4 against the
 # reference's FP32 layers on the CPU. Largest allowed value of each measurement, over every case. The run gates on
 # them only once the developer has accepted them, by setting the flag below. Until then it records and reports.
-REAL_LAYER_PARITY_THRESHOLDS: dict[str, float] | None = None
+#
+# PROPOSED from the first GPU run, about 3 times the largest value it measured (docs/gpu-runs/):
+#
+# - median position: measured up to 5.7e-4. Plain FP16 rounding, which a mistake in the wiring would dwarf.
+# - whole tensor: measured up to 4.7e-3, and up to 5.0e-4 in the cases where every token kept its experts.
+# - worst position: measured up to 6.1e-2. FP16 rounding sends a few tokens to a different 8th expert than FP32 does,
+#   when the 8th and 9th router scores all but tie. Elsewhere the worst position was 1.3e-3.
+REAL_LAYER_PARITY_THRESHOLDS = {
+    "median_position_relative_l2": 2e-3,
+    "relative_l2": 1.5e-2,
+    "worst_position_relative_l2": 0.2,
+}
 REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = False

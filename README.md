@@ -48,7 +48,7 @@ It uploads the working copy, uncommitted changes included, as a private Kaggle d
 
 1. preflights: free disk space, internet access, and FP8 converting correctly on the T4s;
 2. download of the checkpoint at its pinned revision;
-3. layer parity: the engine's FP16 layer applications on [a fixed passage](gpu_run/passages/layer_parity.txt), each against the reference's physical layer in FP32 on the CPU. It gates on the thresholds in [tests/tolerances.py](tests/tolerances.py) only once they are marked accepted.
+3. layer parity: the engine's FP16 layer applications on [a fixed passage](gpu_run/passages/layer_parity.txt), each against the reference's physical layer in FP32 on the CPU. It gates on the thresholds in [tests/tolerances.py](tests/tolerances.py) only once they are marked accepted. The measurements they were proposed from are in [docs/gpu-runs/](docs/gpu-runs/).
 
 You need the [`kaggle` command-line tool](https://github.com/Kaggle/kaggle-cli) (`uv tool install kaggle`), logged in with `kaggle auth login` or an API token in `~/.kaggle/`, and a phone-verified account with GPU quota. `--cpu` rehearses the job in FP32 on a Kaggle machine without a GPU, which uses no quota.
 
