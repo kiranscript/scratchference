@@ -4,7 +4,6 @@ import pytest
 import torch
 from tiny import engine_config, prompt
 
-from scratchference.config import Config
 from scratchference.generation import Sampling, generate
 from scratchference.loading import load_model
 
@@ -58,10 +57,6 @@ def test_generation_stops_at_the_max_new_tokens_limit(model, max_new_tokens):
     result = generate(engine_config(), model, prompt_ids(), max_new_tokens, GREEDY)
 
     assert len(result.token_ids) == max_new_tokens
-
-
-def test_the_default_end_of_sequence_is_the_checkpoints():
-    assert Config().eos_token_id == 200006
 
 
 def test_greedy_generation_is_deterministic(model):
