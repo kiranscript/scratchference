@@ -1,4 +1,5 @@
-"""One physical layer, written out. States are [batch, sequence, hidden]; everything is computed in FP32."""
+"""One physical layer, written out. States are [batch, sequence, hidden] and in FP32. `precision.py` says which
+matmuls run in the compute precision, and where the casts are."""
 
 import math
 
@@ -8,6 +9,7 @@ from torch import Tensor
 
 from scratchference.config import Config
 from scratchference.loading import PhysicalLayer
+from scratchference.precision import linear
 
 # The reference fixes this for attention residuals, whatever `rms_norm_eps` says.
 ATTENTION_RESIDUAL_EPS = 1e-6
@@ -28,8 +30,13 @@ def forward_layer(
     [sequence] are token positions, one consecutive run; global layers log-scale by them, but attention measures
     distance by place in the sequence, not from them. `pass_index` is for looped layers; the others only ever run on
     pass 0. `messages` [batch, sequence, 4, hidden], in query, key, value and MLP order, are what a loop layer receives
-    on every pass after the first.
+    on every pass after the first. The states may be on another device: they are moved to the layer's, which is also
+    where the result is.
     """
+    device = layer.device
+    hidden_states, block_states = hidden_states.to(device), block_states.to(device)
+    positions = positions.to(device)
+    messages = None if messages is None else messages.to(device)
     first = positions[:1]
     if not torch.equal(positions, first + torch.arange(hidden_states.shape[1], device=positions.device)):
         raise ValueError("positions must be consecutive, one per token: packed sequences are not supported")
@@ -82,7 +89,8 @@ def loop_messages(config: Config, layer: PhysicalLayer, block_states: Tensor, fi
     inside the loop, is left out.
     """
     prelude_blocks = config.loop_layer_index_start // config.n_layers_per_attn_res_block
-    sources = block_states[..., prelude_blocks + 1 :, :]
+    sources = block_states[..., prelude_blocks + 1 :, :].to(layer.device)
+    final_state = final_state.to(layer.device)
     return torch.stack([attention_residual(query, sources, final_state) for query in layer.message_queries], dim=-2)
 
 
@@ -118,7 +126,7 @@ def dynamic_short_conv(x: Tensor, static_taps: Tensor, tap_projection: Tensor, s
     batch, length, channels = x.shape
     taps = static_taps.shape[0]
     heads = tap_projection.shape[0] // taps
-    dynamic = (source @ tap_projection.T).view(batch, length, heads, 1, taps)
+    dynamic = linear(source, tap_projection).view(batch, length, heads, 1, taps)
     weights = static_taps.T.view(heads, channels // heads, taps) + dynamic
     # windows[..., lag] is the channel's value `lag` tokens back.
     windows = F.pad(x.transpose(1, 2), (taps - 1, 0)).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
@@ -141,9 +149,9 @@ def message_gate(config: Config, weights: dict[str, Tensor], name: str, x: Tenso
     """
     eps = config.rms_norm_eps
     gate_input = torch.cat([rms_norm(x, eps), rms_norm(message, eps)], dim=-1)
-    low_rank = gate_input @ weights[f"controllers.{name}.down_weight"].T
-    forget = torch.tanh(low_rank @ weights[f"controllers.{name}.forget_weight"].T)
-    gain = torch.tanh(low_rank @ weights[f"controllers.{name}.gain_weight"].T)
+    low_rank = linear(gate_input, weights[f"controllers.{name}.down_weight"])
+    forget = torch.tanh(linear(low_rank, weights[f"controllers.{name}.forget_weight"]))
+    gain = torch.tanh(linear(low_rank, weights[f"controllers.{name}.gain_weight"]))
     return (1 - forget) * x + gain * message
 
 
@@ -164,9 +172,10 @@ def attention(
     """
     batch, length, _ = query_input.shape
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
+    compute = weights["attn.wq_du.weight"].dtype
 
     def project(name: str, x: Tensor = query_input) -> Tensor:
-        return x @ weights[f"attn.{name}.weight"].T
+        return linear(x, weights[f"attn.{name}.weight"])
 
     def convolve(name: str, states: Tensor, source: Tensor) -> Tensor:
         if not is_global:
@@ -192,7 +201,7 @@ def attention(
     # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
     offsets = torch.arange(length, device=query_input.device)
     distance = offsets[:, None] - offsets[None, :]
-    logits = q @ k.transpose(2, 3) / math.sqrt(config.head_dim)
+    logits = q.to(compute) @ k.to(compute).transpose(2, 3) / math.sqrt(config.head_dim)
     relative_states = project("wr_du").view(batch, length, heads, config.d_rel)
     relative_states = l2_clip(relative_states * weights["attn.rel_l2_clip.scale"], config.rel_l2_clip_threshold)
     if is_global:
@@ -205,11 +214,12 @@ def attention(
 
     # The sink is one more logit per query, with a zero value: it only absorbs probability.
     sink = project("attn_sink_proj").transpose(1, 2).unsqueeze(-1)
-    probabilities = torch.softmax(torch.cat([logits, sink], dim=-1), dim=-1)[..., :-1]
+    probabilities = torch.softmax(torch.cat([logits.float(), sink], dim=-1), dim=-1)[..., :-1]
 
-    output = (probabilities @ v).transpose(1, 2).reshape(batch, length, heads * config.head_dim)
+    output = (probabilities.to(compute) @ v.to(compute)).float()
+    output = output.transpose(1, 2).reshape(batch, length, heads * config.head_dim)
     output = output * torch.sigmoid(project("gate_attn"))
-    return output @ weights["attn.wo_ud.weight"].T
+    return project("wo_ud", output)
 
 
 def log_scale(config: Config, states: Tensor, positions: Tensor) -> Tensor:
@@ -221,9 +231,10 @@ def log_scale(config: Config, states: Tensor, positions: Tensor) -> Tensor:
 def relative_logits(profile_bank: Tensor, states: Tensor, distance: Tensor) -> Tensor:
     """[batch, heads, queries, keys] logits from per-token relative states and a learned profile over distance.
 
-    They are zero outside the relative extent, the length of the `profile_bank` [d_rel, extent].
+    They are zero outside the relative extent, the length of the `profile_bank` [d_rel, extent]. The result is in the
+    bank's dtype.
     """
-    profile = states @ profile_bank  # [batch, queries, heads, extent]
+    profile = states.to(profile_bank.dtype) @ profile_bank  # [batch, queries, heads, extent]
     profile = profile.transpose(1, 2)
     extent = profile.shape[-1]
     index = distance.clamp(0, extent - 1).expand(*profile.shape[:2], -1, -1)
@@ -233,7 +244,7 @@ def relative_logits(profile_bank: Tensor, states: Tensor, distance: Tensor) -> T
 def moe(config: Config, layer: PhysicalLayer, x: Tensor) -> Tensor:
     """Each token goes to its top experts. Their outputs are mixed by the router scores."""
     tokens = x.reshape(-1, x.shape[-1])
-    scores = torch.sigmoid(tokens @ layer.weights["mlp.gate.weight"].T)
+    scores = torch.sigmoid(linear(tokens, layer.weights["mlp.gate.weight"]))
     # The bias only influences which experts are chosen, not how they are weighted.
     chosen = (scores + layer.weights["mlp.gate.bias"]).topk(config.num_experts_per_tok, dim=-1).indices
     mix = scores.gather(1, chosen)
@@ -243,8 +254,8 @@ def moe(config: Config, layer: PhysicalLayer, x: Tensor) -> Tensor:
     for expert in chosen.unique().tolist():
         token, slot = torch.where(chosen == expert)
         gate_weight, up_weight, down_weight = (w[0] for w in layer.experts.float_weights([expert]))
-        gate = tokens[token] @ gate_weight.T
-        up = tokens[token] @ up_weight.T
+        gate = linear(tokens[token], gate_weight)
+        up = linear(tokens[token], up_weight)
         activated = softcap(gate, config.mlp_gate_softcap) * torch.sigmoid(gate) * softcap(up, config.mlp_up_softcap)
-        output.index_add_(0, token, activated @ down_weight.T * mix[token, slot, None])
+        output.index_add_(0, token, linear(activated, down_weight) * mix[token, slot, None])
     return output.view_as(x)

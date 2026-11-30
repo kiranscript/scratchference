@@ -99,3 +99,15 @@ def test_decoded_weights_match_the_reference_decoder(fixture, experts):
 
     for actual_weight, expected_weight in zip(actual, expected, strict=True):
         assert_matches(actual_weight, expected_weight[experts])
+
+
+# The T4 computes the expert matmuls in FP16. Decoding itself stays in FP32, and only its result is rounded.
+@pytest.mark.parametrize("fixture", [NVFP4, MXFP8], ids=["nvfp4", "mxfp8"])
+def test_decoded_weights_come_in_the_compute_precision(fixture):
+    tensors = layer_tensors(*fixture)
+    expected = reference_weights(tensors)
+
+    actual = Experts.take(dict(tensors), torch.float16).float_weights([0, 1])
+
+    for actual_weight, expected_weight in zip(actual, expected, strict=True):
+        assert torch.equal(actual_weight, expected_weight.half())

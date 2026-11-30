@@ -8,6 +8,14 @@ from torch import Tensor
 from scratchference.config import Config
 from scratchference.layer import attention_residual, forward_layer, loop_messages, opens_block, rms_norm, softcap
 from scratchference.loading import Model, PhysicalLayer
+from scratchference.precision import linear
+
+# The unembedding is upcast to FP32 this many rows at a time, so that a whole FP32 copy of it is never held.
+VOCAB_ROWS_PER_CHUNK = 16384
+
+
+class NonFiniteLogitsError(FloatingPointError):
+    """A logit was infinite or not a number before the final softcap, which would have hidden it."""
 
 
 class States(NamedTuple):
@@ -33,6 +41,8 @@ def forward_model(config: Config, model: Model, token_ids: Tensor) -> Tensor:
         """Apply physical layers in order. `previous` is what the pass before this one ended with."""
         hidden_states, block_states = start
         for layer in layers:
+            # The next layer may be on the other device.
+            hidden_states, block_states = hidden_states.to(layer.device), block_states.to(layer.device)
             messages = None
             if previous is not None:
                 messages = loop_messages(config, layer, previous.block_states, previous.hidden_states)
@@ -45,7 +55,7 @@ def forward_model(config: Config, model: Model, token_ids: Tensor) -> Tensor:
     start, end = config.loop_layer_index_start, config.loop_layer_index_end
     prelude, loop, coda = model.layers[:start], model.layers[start:end], model.layers[end:]
 
-    embedded = rms_norm(model.embedding[token_ids], eps) * model.embed_norm
+    embedded = rms_norm(model.embedding[token_ids.to(model.embedding.device)].float(), eps) * model.embed_norm
     no_block_states = embedded.unsqueeze(-2)[..., :0, :]
     after_prelude = apply(prelude, States(embedded, no_block_states))
     after_pass = apply(loop, after_prelude)
@@ -53,6 +63,19 @@ def forward_model(config: Config, model: Model, token_ids: Tensor) -> Tensor:
         after_pass = apply(loop, after_prelude, pass_index, previous=after_pass)
     hidden_states, block_states = apply(coda, after_pass)
 
-    hidden_states = attention_residual(model.output_query, block_states, hidden_states)
-    hidden_states = rms_norm(hidden_states, eps) * model.norm
-    return softcap(hidden_states @ model.unembedding.T, config.final_logit_softcapping)
+    device = model.output_query.device
+    hidden_states = attention_residual(model.output_query, block_states.to(device), hidden_states.to(device))
+    return unembed(config, model, hidden_states)
+
+
+def unembed(config: Config, model: Model, hidden_states: Tensor) -> Tensor:
+    """The final norm, the unembedding and the softcap: states [..., hidden] to logits [..., unpadded vocab].
+
+    The projection runs in FP32, whatever the compute precision, so that nothing overflows unnoticed.
+    """
+    hidden_states = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps) * model.norm
+    chunks = model.unembedding.split(VOCAB_ROWS_PER_CHUNK)
+    logits = torch.cat([linear(hidden_states, chunk.float()) for chunk in chunks], dim=-1)
+    if not torch.isfinite(logits).all():
+        raise NonFiniteLogitsError("the logits are not all finite before the softcap")
+    return softcap(logits, config.final_logit_softcapping)

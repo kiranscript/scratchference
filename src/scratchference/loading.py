@@ -9,6 +9,24 @@ from torch import Tensor
 
 from scratchference.config import Config
 from scratchference.experts import Experts
+from scratchference.precision import COMPUTE_PRECISION_WEIGHTS
+
+
+@dataclass(frozen=True)
+class Placement:
+    """Which device holds which weights, and the compute precision. By default, everything on the CPU in FP32.
+
+    The embedding and the physical layers before `split` go on the first device. The other layers, the final attention
+    residual and norm, and the unembedding go on the second.
+    """
+
+    first_device: str = "cpu"
+    second_device: str = "cpu"
+    split: int = 13
+    compute_dtype: torch.dtype = torch.float32
+
+    def device_of(self, layer_index: int) -> str:
+        return self.first_device if layer_index < self.split else self.second_device
 
 
 @dataclass
@@ -24,6 +42,10 @@ class PhysicalLayer:
     # A loop layer's message queries, [4, hidden] in query, key, value and MLP order. Other layers have none.
     message_queries: Tensor | None = None
 
+    @property
+    def device(self) -> torch.device:
+        return self.mlp_query.device
+
 
 @dataclass
 class Model:
@@ -38,34 +60,55 @@ class Model:
     unembedding: Tensor  # [unpadded vocab, hidden]
 
 
-def load_model(checkpoint: str | PathLike, config: Config) -> Model:
-    """Load the text model from a single-file safetensors checkpoint. Anything else in the file is never read."""
-    layers = [load_layer(checkpoint, config, index) for index in range(config.num_hidden_layers)]
+def load_model(checkpoint: str | PathLike, config: Config, placement: Placement = Placement()) -> Model:
+    """Load the text model from a single-file safetensors checkpoint. Anything else in the file is never read.
+
+    The file is memory-mapped: what stays on the CPU in its stored dtype is read only when it is used.
+    """
+    layers = [load_layer(checkpoint, config, index, placement) for index in range(config.num_hidden_layers)]
+    first, second = placement.first_device, placement.second_device
     with safe_open(checkpoint, framework="pt") as file:
         return Model(
-            embedding=file.get_tensor("model.llm.embed.weight"),
-            embed_norm=file.get_tensor("model.llm.embed_norm.weight"),
+            embedding=file.get_tensor("model.llm.embed.weight").to(first),
+            embed_norm=file.get_tensor("model.llm.embed_norm.weight").to(first, torch.float32),
             layers=layers,
-            output_query=file.get_tensor("model.llm.attn_res.output_query"),
-            norm=file.get_tensor("model.llm.norm.weight"),
+            output_query=file.get_tensor("model.llm.attn_res.output_query").to(second, torch.float32),
+            norm=file.get_tensor("model.llm.norm.weight").to(second, torch.float32),
             # The checkpoint pads the unembedding past the real vocabulary. Those rows aren't read.
-            unembedding=file.get_slice("model.llm.unembed.weight")[: config.unpadded_vocab_size],
+            unembedding=file.get_slice("model.llm.unembed.weight")[: config.unpadded_vocab_size].to(second),
         )
 
 
-def load_layer(checkpoint: str | PathLike, config: Config, index: int) -> PhysicalLayer:
-    """Load one physical layer from a single-file safetensors checkpoint."""
+def load_layer(
+    checkpoint: str | PathLike, config: Config, index: int, placement: Placement = Placement()
+) -> PhysicalLayer:
+    """Load one physical layer from a single-file safetensors checkpoint onto its device."""
     prefix = f"model.llm.layers.{index}."
+    device = placement.device_of(index)
     with safe_open(checkpoint, framework="pt") as file:
-        names = [name for name in file.keys() if name.startswith(prefix)]
-        weights = {name.removeprefix(prefix): file.get_tensor(name) for name in names}
-        # The checkpoint keeps these queries at model level. `attn_queries` starts at physical layer 1.
-        attn_query = file.get_tensor(f"model.llm.attn_res.attn_queries.{index - 1}") if index > 0 else None
-        mlp_query = file.get_tensor(f"model.llm.attn_res.mlp_queries.{index}")
-        looped = config.loop_layer_index_start <= index < config.loop_layer_index_end
-        message_queries = load_message_queries(file, index - config.loop_layer_index_start) if looped else None
 
-    experts = Experts.take(weights)
+        def query(name: str) -> Tensor:
+            return file.get_tensor(f"model.llm.attn_res.{name}").to(device, torch.float32)
+
+        weights, packed = {}, {}
+        for name in file.keys():
+            if not name.startswith(prefix):
+                continue
+            short_name, tensor = name.removeprefix(prefix), file.get_tensor(name)
+            if short_name.startswith("mlp.experts."):
+                packed[short_name] = tensor.to(device)
+            else:
+                dtype = placement.compute_dtype if short_name in COMPUTE_PRECISION_WEIGHTS else torch.float32
+                weights[short_name] = tensor.to(device, dtype)
+        # The checkpoint keeps these queries at model level. `attn_queries` starts at physical layer 1.
+        attn_query = query(f"attn_queries.{index - 1}") if index > 0 else None
+        mlp_query = query(f"mlp_queries.{index}")
+        looped = config.loop_layer_index_start <= index < config.loop_layer_index_end
+        message_queries = None
+        if looped:
+            message_queries = load_message_queries(file, index - config.loop_layer_index_start).to(device)
+
+    experts = Experts.take(packed, placement.compute_dtype)
     return PhysicalLayer(index, weights, experts, attn_query, mlp_query, message_queries)
 
 
@@ -74,4 +117,4 @@ def load_message_queries(file: safe_open, loop_index: int) -> Tensor:
     rows = slice(2 * loop_index, 2 * loop_index + 2)
     query, mlp = file.get_tensor("model.llm.middle_cycle_cross_pass_queries")[rows]
     key, value = file.get_tensor("model.llm.middle_cycle_cross_pass_kv_queries")[rows]
-    return torch.stack([query, key, value, mlp])
+    return torch.stack([query, key, value, mlp]).float()
