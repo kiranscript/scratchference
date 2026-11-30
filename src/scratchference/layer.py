@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from scratchference.cache import Cache, LayerCache, check_context_cap
+from scratchference.cache import Cache, LayerCache, check_limits
 from scratchference.config import Config
 from scratchference.loading import PhysicalLayer
 
@@ -41,7 +41,7 @@ def forward_layer(
     weights, eps = layer.weights, config.rms_norm_eps
     entry = None if cache is None else cache.layer(layer.index, pass_index)
     # Before anything is cached, so that a refused call leaves the cache as it was.
-    check_context_cap(config, 0 if entry is None else entry.length, hidden_states.shape[1])
+    check_limits(config, 0 if entry is None else entry.length, *hidden_states.shape[:2])
 
     # A global layer has separate query, key and value inputs, each with its own norm. A local layer shares one.
     is_global = layer.index in config.global_layers

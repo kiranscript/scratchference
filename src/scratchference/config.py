@@ -32,6 +32,8 @@ class Config:
     mlp_gate_softcap: float = 4.0
     mlp_up_softcap: float = 25.0
     # The engine's own limits, which the reference's config lacks.
+    # The batch size: the most sequences run at once. v1 runs one, though the cache keeps a batch dimension.
+    max_batch_size: int = 1
     # The most tokens a sequence may have. Global layers set aside cache room for this many.
     max_context_length: int = 32768
     # The most tokens `prefill` runs through the model at once, which bounds its scratch memory. The budget at the

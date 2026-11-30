@@ -10,8 +10,12 @@ from torch import Tensor
 from scratchference.config import Config
 
 
-def check_context_cap(config: Config, cached: int, new: int) -> None:
-    """Fail if a sequence with `cached` tokens can't take `new` more."""
+def check_limits(config: Config, cached: int, batch: int, new: int) -> None:
+    """Fail if `batch` sequences are too many to run at once, or one with `cached` tokens can't take `new` more."""
+    if batch > config.max_batch_size:
+        raise ValueError(
+            f"{batch} sequences exceed the batch size of {config.max_batch_size} (Config.max_batch_size)"
+        )
     if cached + new > config.max_context_length:
         raise ValueError(
             f"{cached} cached and {new} new tokens exceed the context cap of {config.max_context_length} "
