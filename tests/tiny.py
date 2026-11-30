@@ -10,6 +10,9 @@ from scratchference.config import Config
 # Longer than the sliding window.
 SEQUENCE_LENGTH = 12
 
+# Smaller than the padded `vocab_size` of 64, as in the real checkpoint.
+UNPADDED_VOCAB_SIZE = 56
+
 # Physical layers 3, 5 and 7 are global: both blocks inside the loop have a local and a global layer.
 GLOBAL_LAYERS = (3, 5, 7)
 
@@ -48,7 +51,7 @@ def reference_model() -> Inkling2LoopForCausalLM:
         num_hidden_layers=8,
         layer_types=["hybrid" if i in GLOBAL_LAYERS else "hybrid_sliding" for i in range(8)],
         vocab_size=64,
-        unpadded_vocab_size=56,
+        unpadded_vocab_size=UNPADDED_VOCAB_SIZE,
         eos_token_id=1,
         rel_extent=6,
         log_scaling_n_floor=6,

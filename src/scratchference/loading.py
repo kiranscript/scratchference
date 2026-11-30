@@ -30,12 +30,10 @@ def load_layer(checkpoint: str | PathLike, config: Config, index: int) -> Physic
     prefix = f"model.llm.layers.{index}."
     with safe_open(checkpoint, framework="pt") as file:
         names = [name for name in file.keys() if name.startswith(prefix)]
-        if f"{prefix}mlp.experts.w13_weight_scale" in names:
-            raise NotImplementedError(f"physical layer {index}: quantized expert weights are not supported")
         weights = {name.removeprefix(prefix): file.get_tensor(name) for name in names}
         # The checkpoint keeps these queries at model level. `attn_queries` starts at physical layer 1.
         attn_query = file.get_tensor(f"model.llm.attn_res.attn_queries.{index - 1}") if index > 0 else None
         mlp_query = file.get_tensor(f"model.llm.attn_res.mlp_queries.{index}")
 
-    experts = PlainExperts(weights.pop("mlp.experts.w13_weight"), weights.pop("mlp.experts.w2_weight"))
+    experts = PlainExperts.take(weights)
     return PhysicalLayer(index, weights, experts, attn_query, mlp_query)

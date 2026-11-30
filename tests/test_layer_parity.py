@@ -1,6 +1,6 @@
 import pytest
 import torch
-from tiny import SEQUENCE_LENGTH, engine_config
+from tiny import SEQUENCE_LENGTH, UNPADDED_VOCAB_SIZE, engine_config
 from tolerances import LAYER_PARITY_MAX_ABS_DIFF
 
 from scratchference.layer import forward_layer
@@ -16,7 +16,8 @@ def capture_layer_application(reference, layer_index):
 
     hook = reference.model.layers[layer_index].register_forward_hook(keep, with_kwargs=True)
     try:
-        token_ids = torch.randint(0, 56, (1, SEQUENCE_LENGTH), generator=torch.Generator().manual_seed(1))
+        generator = torch.Generator().manual_seed(1)
+        token_ids = torch.randint(0, UNPADDED_VOCAB_SIZE, (1, SEQUENCE_LENGTH), generator=generator)
         with torch.no_grad():
             reference(token_ids, use_cache=False)
     finally:
