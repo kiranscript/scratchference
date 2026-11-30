@@ -5,6 +5,7 @@ from typing import NamedTuple
 import torch
 from torch import Tensor
 
+from scratchference.cache import Cache, check_context_cap
 from scratchference.config import Config
 from scratchference.layer import attention_residual, forward_layer, loop_messages, opens_block, rms_norm, softcap
 from scratchference.loading import Model, PhysicalLayer
@@ -17,15 +18,21 @@ class States(NamedTuple):
     block_states: Tensor  # [batch, sequence, blocks, hidden], saved at the block boundaries so far
 
 
-def forward_model(config: Config, model: Model, token_ids: Tensor) -> Tensor:
-    """Next-token logits [batch, sequence, unpadded vocab] at every position of `token_ids` [batch, sequence].
+def forward_model(
+    config: Config, model: Model, token_ids: Tensor, cache: Cache | None = None, logits_for_last: int | None = None
+) -> Tensor:
+    """Next-token logits [batch, sequence, unpadded vocab] at the positions of `token_ids` [batch, sequence].
 
     The prelude runs once, the loop `loop_num_passes` times and the coda once. The first pass continues from the
     prelude. Every later pass restarts from what the prelude ended with, and receives messages made from the pass
     before it. The coda continues from the last pass.
+
+    With a `cache`, `token_ids` continue the sequences it has seen, and it takes them in. Only the last
+    `logits_for_last` positions get logits, all of them by default.
     """
     eps = config.rms_norm_eps
-    positions = torch.arange(token_ids.shape[1], device=token_ids.device)
+    past = 0 if cache is None else cache.length
+    positions = past + torch.arange(token_ids.shape[1], device=token_ids.device)
 
     def apply(
         layers: list[PhysicalLayer], start: States, pass_index: int = 0, previous: States | None = None
@@ -36,7 +43,9 @@ def forward_model(config: Config, model: Model, token_ids: Tensor) -> Tensor:
             messages = None
             if previous is not None:
                 messages = loop_messages(config, layer, previous.block_states, previous.hidden_states)
-            output = forward_layer(config, layer, hidden_states, block_states, positions, pass_index, messages)
+            output = forward_layer(
+                config, layer, hidden_states, block_states, positions, pass_index, messages, cache
+            )
             if opens_block(config, layer.index):
                 block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
             hidden_states = output
@@ -53,6 +62,22 @@ def forward_model(config: Config, model: Model, token_ids: Tensor) -> Tensor:
         after_pass = apply(loop, after_prelude, pass_index, previous=after_pass)
     hidden_states, block_states = apply(coda, after_pass)
 
+    if logits_for_last is not None:
+        first = max(token_ids.shape[1] - logits_for_last, 0)
+        hidden_states, block_states = hidden_states[:, first:], block_states[:, first:]
     hidden_states = attention_residual(model.output_query, block_states, hidden_states)
     hidden_states = rms_norm(hidden_states, eps) * model.norm
     return softcap(hidden_states @ model.unembedding.T, config.final_logit_softcapping)
+
+
+def prefill(config: Config, model: Model, token_ids: Tensor, cache: Cache) -> Tensor:
+    """Run a prompt, or more of a sequence, through the model a chunk at a time, into the `cache`.
+
+    Returns the next-token logits [batch, 1, unpadded vocab] after the last token.
+    """
+    # The whole of it, so that a prompt that is too long fails before any of it has run.
+    check_context_cap(config, cache.length, token_ids.shape[1])
+    *earlier, last = token_ids.split(config.prefill_chunk_size, dim=1)
+    for chunk in earlier:
+        forward_model(config, model, chunk, cache, logits_for_last=0)
+    return forward_model(config, model, last, cache, logits_for_last=1)

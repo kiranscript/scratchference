@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from scratchference.cache import Cache, LayerCache, check_context_cap
 from scratchference.config import Config
 from scratchference.loading import PhysicalLayer
 
@@ -21,6 +22,7 @@ def forward_layer(
     positions: Tensor,
     pass_index: int = 0,
     messages: Tensor | None = None,
+    cache: Cache | None = None,
 ) -> Tensor:
     """Apply a physical layer once.
 
@@ -28,7 +30,8 @@ def forward_layer(
     [sequence] are token positions, one consecutive run; global layers log-scale by them, but attention measures
     distance by place in the sequence, not from them. `pass_index` is for looped layers; the others only ever run on
     pass 0. `messages` [batch, sequence, 4, hidden], in query, key, value and MLP order, are what a loop layer receives
-    on every pass after the first.
+    on every pass after the first. With a `cache`, the sequence continues from the tokens this layer application has
+    already seen, and its entries are brought up to date. Without one, the sequence starts here.
     """
     first = positions[:1]
     if not torch.equal(positions, first + torch.arange(hidden_states.shape[1], device=positions.device)):
@@ -36,6 +39,9 @@ def forward_layer(
     if (messages is not None) != (pass_index > 0):
         raise ValueError("a layer receives messages on every pass after the first, and only then")
     weights, eps = layer.weights, config.rms_norm_eps
+    entry = None if cache is None else cache.layer(layer.index, pass_index)
+    # Before anything is cached, so that a refused call leaves the cache as it was.
+    check_context_cap(config, 0 if entry is None else entry.length, hidden_states.shape[1])
 
     # A global layer has separate query, key and value inputs, each with its own norm. A local layer shares one.
     is_global = layer.index in config.global_layers
@@ -51,8 +57,8 @@ def forward_layer(
         gated = zip(("attn", "k", "v"), inputs, messages.unbind(-2))
         inputs = [message_gate(config, weights, name, x, message) for name, x, message in gated]
     inputs = [rms_norm(x, eps) * weights[f"{norm}.weight"] for x, norm in zip(inputs, norms)]
-    attention_output = attention(config, weights, *inputs, positions, is_global)
-    attention_output = short_conv(attention_output, weights["attn_sconv.weight"])
+    attention_output = attention(config, weights, *inputs, positions, is_global, entry)
+    attention_output = short_conv(attention_output, weights["attn_sconv.weight"], entry, "attn")
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
     if opens_block(config, layer.index):
@@ -65,7 +71,7 @@ def forward_layer(
     if messages is not None:
         x = message_gate(config, weights, "mlp", x, messages[..., 3, :])
     x = rms_norm(x, eps) * weights["mlp_norm.weight"]
-    return residual + short_conv(moe(config, layer, x), weights["mlp_sconv.weight"])
+    return residual + short_conv(moe(config, layer, x), weights["mlp_sconv.weight"], entry, "mlp")
 
 
 def opens_block(config: Config, layer_index: int) -> bool:
@@ -101,15 +107,27 @@ def softcap(x: Tensor, cap: float) -> Tensor:
     return torch.tanh(x / cap) * cap
 
 
-def short_conv(x: Tensor, weight: Tensor) -> Tensor:
+def preceded(x: Tensor, taps: int, entry: LayerCache | None, name: str) -> Tensor:
+    """x [batch, sequence, channels] preceded by the `taps - 1` tokens before it, for a causal convolution.
+
+    They come from the cache `entry`, under the convolution's `name`. Without an entry they are zeros.
+    """
+    if entry is None:
+        return F.pad(x, (0, 0, taps - 1, 0))
+    return entry.extend_convolution(name, x, taps)
+
+
+def short_conv(x: Tensor, weight: Tensor, entry: LayerCache | None, name: str) -> Tensor:
     """Causal depthwise convolution over tokens, weight [channels, 1, taps]. Adds its input back."""
     channels, _, taps = weight.shape
-    padded = F.pad(x.transpose(1, 2), (taps - 1, 0))
-    convolved = F.conv1d(padded, weight, groups=channels).transpose(1, 2)
+    extended = preceded(x, taps, entry, name).transpose(1, 2)
+    convolved = F.conv1d(extended, weight, groups=channels).transpose(1, 2)
     return (convolved + x) / math.sqrt(taps + 1)
 
 
-def dynamic_short_conv(x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor) -> Tensor:
+def dynamic_short_conv(
+    x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor, entry: LayerCache | None, name: str
+) -> Tensor:
     """Causal depthwise convolution over tokens whose taps change from token to token. Adds its input back.
 
     Each token's taps are the static ones, [taps, channels], plus ones projected from its `source` by
@@ -121,7 +139,7 @@ def dynamic_short_conv(x: Tensor, static_taps: Tensor, tap_projection: Tensor, s
     dynamic = (source @ tap_projection.T).view(batch, length, heads, 1, taps)
     weights = static_taps.T.view(heads, channels // heads, taps) + dynamic
     # windows[..., lag] is the channel's value `lag` tokens back.
-    windows = F.pad(x.transpose(1, 2), (taps - 1, 0)).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
+    windows = preceded(x, taps, entry, name).transpose(1, 2).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
     convolved = (windows.reshape(weights.shape) * weights).sum(-1).reshape_as(x)
     # The reference divides by more here than in the static convolution.
     return (convolved + x) / math.sqrt(2 * taps + 1)
@@ -155,12 +173,13 @@ def attention(
     value_input: Tensor,
     positions: Tensor,
     is_global: bool,
+    entry: LayerCache | None = None,
 ) -> Tensor:
     """Causal attention with relative-position logits, an attention sink and a gated output.
 
     A global layer attends to every earlier token, log-scales its queries and relative states, and uses dynamic short
     convolutions on keys and values. A local layer attends within the sliding window. Everything that isn't a key or a
-    value is computed from `query_input`.
+    value is computed from `query_input`. With a cache `entry`, the tokens also attend to the earlier ones kept there.
     """
     batch, length, _ = query_input.shape
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
@@ -170,9 +189,9 @@ def attention(
 
     def convolve(name: str, states: Tensor, source: Tensor) -> Tensor:
         if not is_global:
-            return short_conv(states, weights[f"attn.{name}.weight"])
+            return short_conv(states, weights[f"attn.{name}.weight"], entry, name)
         static_taps, tap_projection = weights[f"attn.{name}.static_w"], weights[f"attn.{name}.weight_proj"]
-        return dynamic_short_conv(states, static_taps, tap_projection, source)
+        return dynamic_short_conv(states, static_taps, tap_projection, source, entry, name)
 
     def split_heads(states: Tensor) -> Tensor:
         return states.view(batch, length, states.shape[-1] // config.head_dim, config.head_dim)
@@ -186,30 +205,49 @@ def attention(
     k = l2_clip(k, config.qk_l2_clip_threshold).transpose(1, 2)
     v = split_heads(convolve("v_sconv", project("wv_dv", value_input), value_input))
     v = rms_norm(v, config.rms_norm_eps).transpose(1, 2)
-    k = k.repeat_interleave(heads // kv_heads, dim=1)
-    v = v.repeat_interleave(heads // kv_heads, dim=1)
+    if entry is not None:
+        k, v = entry.extend_keys_values(k, v)
+    keys = k.shape[2]
 
     # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
-    offsets = torch.arange(length, device=query_input.device)
-    distance = offsets[:, None] - offsets[None, :]
-    logits = q @ k.transpose(2, 3) / math.sqrt(config.head_dim)
+    # The queries are the last of the keys' tokens.
+    places = torch.arange(keys, device=query_input.device)
+    distance = places[-length:, None] - places[None, :]
+    logits = grouped_matmul(q, k.transpose(2, 3))
+    logits /= math.sqrt(config.head_dim)
     relative_states = project("wr_du").view(batch, length, heads, config.d_rel)
     relative_states = l2_clip(relative_states * weights["attn.rel_l2_clip.scale"], config.rel_l2_clip_threshold)
     if is_global:
         relative_states = log_scale(config, relative_states, positions)
-    logits = logits + relative_logits(weights["attn.rel_logits_proj.proj"], relative_states, distance)
+    # No query here reaches keys before `near` within the relative extent, so their relative logits aren't computed.
+    profile_bank = weights["attn.rel_logits_proj.proj"]
+    near = max(keys - length - profile_bank.shape[1] + 1, 0)
+    logits[..., near:] += relative_logits(profile_bank, relative_states, distance[:, near:])
     visible = distance >= 0
     if not is_global:
         visible &= distance < config.sliding_window_size
-    logits = logits.masked_fill(~visible, float("-inf"))
+    logits.masked_fill_(~visible, float("-inf"))
 
     # The sink is one more logit per query, with a zero value: it only absorbs probability.
     sink = project("attn_sink_proj").transpose(1, 2).unsqueeze(-1)
-    probabilities = torch.softmax(torch.cat([logits, sink], dim=-1), dim=-1)[..., :-1]
+    # Renaming frees the logits without the sink before the softmax needs its room.
+    logits = torch.cat([logits, sink], dim=-1)
+    probabilities = torch.softmax(logits, dim=-1)[..., :-1]
 
-    output = (probabilities @ v).transpose(1, 2).reshape(batch, length, heads * config.head_dim)
+    output = grouped_matmul(probabilities, v).transpose(1, 2).reshape(batch, length, heads * config.head_dim)
     output = output * torch.sigmoid(project("gate_attn"))
     return output @ weights["attn.wo_ud.weight"].T
+
+
+def grouped_matmul(per_query_head: Tensor, per_kv_head: Tensor) -> Tensor:
+    """Multiply every query head's matrix [batch, heads, queries, n] by that of its KV head [batch, kv heads, n, m].
+
+    Each KV head serves a run of query heads. Taking a run's queries together leaves keys and values uncopied.
+    """
+    kv_heads = per_kv_head.shape[1]
+    heads, queries = per_query_head.shape[1:3]
+    grouped = per_query_head.unflatten(1, (kv_heads, -1)).flatten(2, 3)
+    return (grouped @ per_kv_head).unflatten(2, (heads // kv_heads, queries)).flatten(1, 2)
 
 
 def log_scale(config: Config, states: Tensor, positions: Tensor) -> Tensor:
