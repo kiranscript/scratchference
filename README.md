@@ -54,7 +54,7 @@ You need the [`kaggle` command-line tool](https://github.com/Kaggle/kaggle-cli) 
 
 ## Where it runs
 
-Develop and run fast tests locally on CPU. Run the real checkpoint on **Kaggle 2×T4**, the default target. The text model needs about 18.9 GB, so its layers are split across the two GPUs. T4s have no BF16 support, so the engine computes in FP16 and keeps norms, softmax and softcaps in FP32. A Colab L4 or A100 also works, on one GPU. A single 16 GB T4 is too small.
+Develop and run fast tests locally on CPU. Run the real checkpoint on **Kaggle 2×T4**, the default target. The text model needs about 18.9 GB, so its layers are split across the two GPUs. T4s have no BF16 support, so the engine computes in FP16 and keeps norms, softmax and softcaps in FP32. A Colab L4 or A100 also works, on one GPU. A single 16 GB T4 is too small. A `Placement` tells `load_model` which devices to use and the compute precision, for 2×T4 `Placement("cuda:0", "cuda:1", compute_dtype=torch.float16)`; [precision.py](src/scratchference/precision.py) says what then stays in FP32.
 
 ## The model
 

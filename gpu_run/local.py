@@ -22,8 +22,8 @@ DATASET = "scratchference-working-copy"
 KERNEL, KERNEL_TITLE = "scratchference-gpu-run", "scratchference gpu run"
 ACCELERATOR = "NvidiaTeslaT4"  # Kaggle's name for GPU T4×2
 RESULTS_DIRECTORY = "gpu-runs"
-# Less than this wouldn't get a run past the download and the layer-parity stage.
-MINIMUM_GPU_HOURS = 0.75
+# A layer-parity run takes about 0.15 h. With less quota left than this, it could be cut off.
+MINIMUM_GPU_HOURS = 0.25
 DATASET_MINUTES = 15
 # How long the job may wait for a machine, on top of the time it may run.
 QUEUE_HOURS = 1.0
