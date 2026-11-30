@@ -22,6 +22,7 @@ SHARED: dict[str, Any] = dict(
     num_hidden_layers=8,
     unpadded_vocab_size=UNPADDED_VOCAB_SIZE,
     final_logit_softcapping=2.0,  # small enough that it changes the logits
+    eos_token_id=1,
     loop_num_passes=3,
     hidden_size=32,
     head_dim=12,
@@ -71,7 +72,6 @@ def reference_model(**overrides: Any) -> Inkling2LoopForCausalLM:
         swa_head_dim=shared["head_dim"],
         layer_types=["hybrid" if i in global_layers else "hybrid_sliding" for i in range(shared["num_hidden_layers"])],
         vocab_size=64,
-        eos_token_id=1,
         rel_extent=6,
         moe_intermediate_size=24,
         n_routed_experts=6,

@@ -9,6 +9,8 @@ class Config:
     # The rows of the unembedding that are tokens. The checkpoint pads it with more.
     unpadded_vocab_size: int = 200058
     final_logit_softcapping: float = 30.0
+    # The token a sequence ends with. Generation stops there.
+    eos_token_id: int = 200006
     loop_num_passes: int = 3
     hidden_size: int = 2304
     num_attention_heads: int = 24
