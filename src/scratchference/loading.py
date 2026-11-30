@@ -25,6 +25,34 @@ class PhysicalLayer:
     message_queries: Tensor | None = None
 
 
+@dataclass
+class Model:
+    """The text model's weights."""
+
+    embedding: Tensor  # [padded vocab, hidden]
+    embed_norm: Tensor
+    layers: list[PhysicalLayer]
+    # The query of the final attention residual, over the block states and the last state.
+    output_query: Tensor
+    norm: Tensor
+    unembedding: Tensor  # [unpadded vocab, hidden]
+
+
+def load_model(checkpoint: str | PathLike, config: Config) -> Model:
+    """Load the text model from a single-file safetensors checkpoint. Anything else in the file is never read."""
+    layers = [load_layer(checkpoint, config, index) for index in range(config.num_hidden_layers)]
+    with safe_open(checkpoint, framework="pt") as file:
+        return Model(
+            embedding=file.get_tensor("model.llm.embed.weight"),
+            embed_norm=file.get_tensor("model.llm.embed_norm.weight"),
+            layers=layers,
+            output_query=file.get_tensor("model.llm.attn_res.output_query"),
+            norm=file.get_tensor("model.llm.norm.weight"),
+            # The checkpoint pads the unembedding past the real vocabulary. Those rows aren't read.
+            unembedding=file.get_slice("model.llm.unembed.weight")[: config.unpadded_vocab_size],
+        )
+
+
 def load_layer(checkpoint: str | PathLike, config: Config, index: int) -> PhysicalLayer:
     """Load one physical layer from a single-file safetensors checkpoint."""
     prefix = f"model.llm.layers.{index}."

@@ -55,7 +55,7 @@ def forward_layer(
     attention_output = short_conv(attention_output, weights["attn_sconv.weight"])
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
-    if layer.index % config.n_layers_per_attn_res_block == 0:
+    if opens_block(config, layer.index):
         block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
         residual = attention_output
     else:
@@ -66,6 +66,11 @@ def forward_layer(
         x = message_gate(config, weights, "mlp", x, messages[..., 3, :])
     x = rms_norm(x, eps) * weights["mlp_norm.weight"]
     return residual + short_conv(moe(config, layer, x), weights["mlp_sconv.weight"])
+
+
+def opens_block(config: Config, layer_index: int) -> bool:
+    """Whether a physical layer is the first of its block, so that its input is saved as a block state."""
+    return layer_index % config.n_layers_per_attn_res_block == 0
 
 
 def loop_messages(config: Config, layer: PhysicalLayer, block_states: Tensor, final_state: Tensor) -> Tensor:
