@@ -19,3 +19,9 @@ LOW_PRECISION_MODEL_MAX_ABS_DIFF = {torch.float16: 0.1, torch.bfloat16: 1.5}
 
 # Expert-weight decoding against the reference's decoder and hand-computed values, FP32: max relative difference.
 DECODER_MAX_RELATIVE_DIFF = 1e-6
+
+# Layer parity on the real checkpoint, in the GPU run: the engine's FP16 layer applications on a T4 against the
+# reference's FP32 layers on the CPU. Largest allowed value of each measurement, over every case. The run gates on
+# them only once the developer has accepted them, by setting the flag below. Until then it records and reports.
+REAL_LAYER_PARITY_THRESHOLDS: dict[str, float] | None = None
+REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = False
