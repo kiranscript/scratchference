@@ -1,9 +1,11 @@
 """The tiny config: random weights, built in the reference and loaded by the engine."""
 
+import shutil
 from pathlib import Path
 from typing import Any
 
 import torch
+from safetensors.torch import load_file, save_file
 from transformers import Inkling2LoopForCausalLM, Inkling2LoopTextConfig
 
 from scratchference.config import Config
@@ -64,6 +66,7 @@ def engine_config(**overrides: Any) -> Config:
 def reference_model(**overrides: Any) -> Inkling2LoopForCausalLM:
     shared = SHARED | overrides
     global_layers = shared.pop("global_layers", GLOBAL_LAYERS)
+    shared = {"moe_intermediate_size": 24} | shared
     config = Inkling2LoopTextConfig(
         num_attention_heads=HEADS,
         num_key_value_heads=KV_HEADS,
@@ -73,7 +76,6 @@ def reference_model(**overrides: Any) -> Inkling2LoopForCausalLM:
         layer_types=["hybrid" if i in global_layers else "hybrid_sliding" for i in range(shared["num_hidden_layers"])],
         vocab_size=64,
         rel_extent=6,
-        moe_intermediate_size=24,
         n_routed_experts=6,
         loop_gate_rank=4,
         initializer_range=0.2,
@@ -94,6 +96,33 @@ def prompt() -> torch.Tensor:
 def save_checkpoint(model: Inkling2LoopForCausalLM, directory: Path) -> Path:
     """The reference's weights, saved under the original checkpoint's tensor names."""
     model.save_pretrained(directory)
+    return directory / "model.safetensors"
+
+
+def save_quantized_checkpoint(checkpoint: Path, directory: Path, first_mxfp8_layer: int = 6) -> Path:
+    """A tiny checkpoint whose experts are packed as in the real one: NVFP4 in the early layers and MXFP8 from
+    `first_mxfp8_layer` on, holding random values. Its model must have a multiple of 32 as `moe_intermediate_size`."""
+    generator = torch.Generator().manual_seed(2)
+    tensors = {}
+    for name, tensor in load_file(checkpoint).items():
+        if not name.endswith(("mlp.experts.w13_weight", "mlp.experts.w2_weight")):
+            tensors[name] = tensor
+            continue
+        experts, rows, columns = tensor.shape
+        if int(name.split("layers.")[1].split(".")[0]) < first_mxfp8_layer:
+            packed = torch.randint(0, 256, (experts, rows, columns // 2), dtype=torch.uint8, generator=generator)
+            scales = 0.5 + torch.rand(experts, rows, columns // 16, generator=generator)
+            tensors[name] = packed
+            tensors[f"{name}_scale"] = scales.to(torch.float8_e4m3fn)
+            tensors[f"{name}_amax"] = 100 + 200 * torch.rand(experts, generator=generator)
+            tensors[f"{name}_outer_scale_denominator"] = torch.tensor([2688.0])
+        else:
+            tensors[name] = torch.randn(tensor.shape, generator=generator).to(torch.float8_e4m3fn)
+            tensors[f"{name}_scale"] = torch.randint(
+                123, 126, (experts, rows, columns // 32), dtype=torch.uint8, generator=generator
+            )
+    save_file(tensors, directory / "model.safetensors", metadata={"format": "pt"})
+    shutil.copy(checkpoint.parent / "config.json", directory)
     return directory / "model.safetensors"
 
 
@@ -122,3 +151,15 @@ def _randomize_constant_weights(model: torch.nn.Module) -> None:
             tensor.normal_(0.0, 0.2)
         elif torch.all(tensor == 1):
             tensor.normal_(1.0, 0.5)
+
+
+def save_stored_precision_checkpoint(checkpoint: Path, directory: Path) -> Path:
+    """A tiny checkpoint in the dtypes of the real one: dense weights in BF16, a few tensors in F32."""
+    f32 = ("model.llm.attn_res.", "model.llm.middle_cycle_cross_pass", ".mlp.gate.bias")
+    tensors = {
+        name: tensor if any(part in name for part in f32) else tensor.bfloat16()
+        for name, tensor in load_file(checkpoint).items()
+    }
+    save_file(tensors, directory / "model.safetensors", metadata={"format": "pt"})
+    shutil.copy(checkpoint.parent / "config.json", directory)
+    return directory / "model.safetensors"

@@ -36,9 +36,25 @@ print(chat.decode(result.token_ids))
 
 `Sampling()` is temperature 1.0 with top-p and top-k off. Temperature 0 is greedy. For repeatable sampling, pass `generate` a seeded `torch.Generator`.
 
+## The GPU run
+
+The real checkpoint is checked on Kaggle 2×T4, from your terminal:
+
+```sh
+uv run python -m gpu_run
+```
+
+It uploads the working copy, uncommitted changes included, as a private Kaggle dataset, pushes a private kernel that asks for GPU T4×2 and internet access, waits, and fetches the report and logs into `gpu-runs/<run id>/`. The upload leaves out `.git`, everything git ignores and files that look like credentials. The job installs the project with `uv sync --no-group cpu --group gpu`, which swaps the CPU-only torch for the CUDA build, and runs its stages in order, stopping at the first failure:
+
+1. preflights: free disk space, internet access, and FP8 converting correctly on the T4s;
+2. download of the checkpoint at its pinned revision;
+3. layer parity: the engine's FP16 layer applications on [a fixed passage](gpu_run/passages/layer_parity.txt), each against the reference's physical layer in FP32 on the CPU. It gates on the thresholds in [tests/tolerances.py](tests/tolerances.py) only once they are marked accepted. The measurements they were proposed from are in [docs/gpu-runs/](docs/gpu-runs/).
+
+You need the [`kaggle` command-line tool](https://github.com/Kaggle/kaggle-cli) (`uv tool install kaggle`), logged in with `kaggle auth login` or an API token in `~/.kaggle/`, and a phone-verified account with GPU quota. `--cpu` rehearses the job in FP32 on a Kaggle machine without a GPU, which uses no quota.
+
 ## Where it runs
 
-Develop and run fast tests locally on CPU. Run the real checkpoint on **Kaggle 2×T4**, the default target. The text model needs about 18.9 GB, so its layers are split across the two GPUs. T4s have no BF16 support, so the engine computes in FP16 and keeps norms, softmax and softcaps in FP32. A Colab L4 or A100 also works, on one GPU. A single 16 GB T4 is too small.
+Develop and run fast tests locally on CPU. Run the real checkpoint on **Kaggle 2×T4**, the default target. The text model needs about 18.9 GB, so its layers are split across the two GPUs. T4s have no BF16 support, so the engine computes in FP16 and keeps norms, softmax and softcaps in FP32. A Colab L4 or A100 also works, on one GPU. A single 16 GB T4 is too small. A `Placement` tells `load_model` which devices to use and the compute precision, for 2×T4 `Placement("cuda:0", "cuda:1", compute_dtype=torch.float16)`; [precision.py](src/scratchference/precision.py) says what then stays in FP32.
 
 ## The model
 

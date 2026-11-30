@@ -12,24 +12,36 @@ dependencies = [
 ]
 
 [dependency-groups]
-# The reference is pinned exactly, so that it never changes silently. Tests only.
+# The reference is pinned exactly, so that it never changes silently. Tests and the GPU run's layer parity only.
 test = ["pytest>=8", "transformers==5.24.1"]
+# Which torch gets installed: the CPU-only build by default, for the laptop and CI. The GPU run installs the CUDA one
+# with `uv sync --no-group cpu --group gpu`.
+cpu = ["torch>=2.8"]
+gpu = ["torch>=2.8"]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]
 build-backend = "uv_build"
 
 [tool.uv]
-default-groups = ["test"]
+default-groups = ["test", "cpu"]
+conflicts = [[{ group = "cpu" }, { group = "gpu" }]]
 
-# CPU-only torch, for the laptop and CI.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
+# CUDA 12.6, which the T4's driver supports.
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
 [tool.uv.sources]
-torch = { index = "pytorch-cpu" }
+torch = [{ index = "pytorch-cpu", group = "cpu" }, { index = "pytorch-cu126", group = "gpu" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# `gpu_run` drives the GPU run from this repo. It isn't part of the engine's package.
+pythonpath = ["."]

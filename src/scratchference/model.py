@@ -1,5 +1,6 @@
 """The whole text model: token ids in, logits out."""
 
+from collections.abc import Callable
 from typing import NamedTuple
 
 import torch
@@ -9,6 +10,14 @@ from scratchference.cache import Cache, check_limits
 from scratchference.config import Config
 from scratchference.layer import attention_residual, forward_layer, loop_messages, opens_block, rms_norm, softcap
 from scratchference.loading import Model, PhysicalLayer
+from scratchference.precision import linear
+
+# The unembedding is upcast to FP32 this many rows at a time, so that a whole FP32 copy of it is never held.
+VOCAB_ROWS_PER_CHUNK = 16384
+
+
+class NonFiniteLogitsError(FloatingPointError):
+    """A logit was infinite or not a number before the final softcap, which would have hidden it."""
 
 
 class States(NamedTuple):
@@ -18,8 +27,25 @@ class States(NamedTuple):
     block_states: Tensor  # [batch, sequence, blocks, hidden], saved at the block boundaries so far
 
 
+class LayerApplication(NamedTuple):
+    """One execution of a physical layer in a forward pass: what it received and what it returned."""
+
+    layer_index: int
+    pass_index: int
+    hidden_states: Tensor
+    block_states: Tensor
+    messages: Tensor | None
+    positions: Tensor
+    output: Tensor
+
+
 def forward_model(
-    config: Config, model: Model, token_ids: Tensor, cache: Cache | None = None, logits_for_last: int | None = None
+    config: Config,
+    model: Model,
+    token_ids: Tensor,
+    cache: Cache | None = None,
+    logits_for_last: int | None = None,
+    observe: Callable[[LayerApplication], None] | None = None,
 ) -> Tensor:
     """Next-token logits [batch, sequence, unpadded vocab] at the positions of `token_ids` [batch, sequence].
 
@@ -28,7 +54,8 @@ def forward_model(
     before it. The coda continues from the last pass.
 
     With a `cache`, `token_ids` continue the sequences it has seen, and it takes them in. Only the last
-    `logits_for_last` positions get logits, all of them by default.
+    `logits_for_last` positions get logits, all of them by default. `observe` is called with every layer application
+    as it finishes.
     """
     eps = config.rms_norm_eps
     past = 0 if cache is None else cache.length
@@ -40,12 +67,20 @@ def forward_model(
         """Apply physical layers in order. `previous` is what the pass before this one ended with."""
         hidden_states, block_states = start
         for layer in layers:
+            # The next layer may be on the other device.
+            hidden_states, block_states = hidden_states.to(layer.device), block_states.to(layer.device)
             messages = None
             if previous is not None:
                 messages = loop_messages(config, layer, previous.block_states, previous.hidden_states)
             output = forward_layer(
                 config, layer, hidden_states, block_states, positions, pass_index, messages, cache
             )
+            if observe is not None:
+                observe(
+                    LayerApplication(
+                        layer.index, pass_index, hidden_states, block_states, messages, positions, output
+                    )
+                )
             if opens_block(config, layer.index):
                 block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
             hidden_states = output
@@ -54,7 +89,7 @@ def forward_model(
     start, end = config.loop_layer_index_start, config.loop_layer_index_end
     prelude, loop, coda = model.layers[:start], model.layers[start:end], model.layers[end:]
 
-    embedded = rms_norm(model.embedding[token_ids], eps) * model.embed_norm
+    embedded = rms_norm(model.embedding[token_ids.to(model.embedding.device)].float(), eps) * model.embed_norm
     no_block_states = embedded.unsqueeze(-2)[..., :0, :]
     after_prelude = apply(prelude, States(embedded, no_block_states))
     after_pass = apply(loop, after_prelude)
@@ -62,12 +97,26 @@ def forward_model(
         after_pass = apply(loop, after_prelude, pass_index, previous=after_pass)
     hidden_states, block_states = apply(coda, after_pass)
 
+    device = model.output_query.device
+    hidden_states, block_states = hidden_states.to(device), block_states.to(device)
     if logits_for_last is not None:
         first = max(token_ids.shape[1] - logits_for_last, 0)
         hidden_states, block_states = hidden_states[:, first:], block_states[:, first:]
     hidden_states = attention_residual(model.output_query, block_states, hidden_states)
-    hidden_states = rms_norm(hidden_states, eps) * model.norm
-    return softcap(hidden_states @ model.unembedding.T, config.final_logit_softcapping)
+    return unembed(config, model, hidden_states)
+
+
+def unembed(config: Config, model: Model, hidden_states: Tensor) -> Tensor:
+    """The final norm, the unembedding and the softcap: states [..., hidden] to logits [..., unpadded vocab].
+
+    The projection runs in FP32, whatever the compute precision, so that nothing overflows unnoticed.
+    """
+    hidden_states = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps) * model.norm
+    chunks = model.unembedding.split(VOCAB_ROWS_PER_CHUNK)
+    logits = torch.cat([linear(hidden_states, chunk.float()) for chunk in chunks], dim=-1)
+    if not torch.isfinite(logits).all():
+        raise NonFiniteLogitsError("the logits are not all finite before the softcap")
+    return softcap(logits, config.final_logit_softcapping)
 
 
 def prefill(config: Config, model: Model, token_ids: Tensor, cache: Cache) -> Tensor:

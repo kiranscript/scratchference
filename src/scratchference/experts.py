@@ -70,16 +70,19 @@ class Experts:
 
     w13: Weight
     w2: Weight
+    # The precision the decoded weights come in. Decoding itself is in FP32 for the quantized formats.
+    dtype: torch.dtype = torch.float32
 
     @classmethod
-    def take(cls, weights: dict[str, Tensor]) -> "Experts":
+    def take(cls, weights: dict[str, Tensor], dtype: torch.dtype = torch.float32) -> "Experts":
         """Remove the expert tensors from a layer's checkpoint tensors and wrap them."""
-        return cls(_take_weight(weights, "mlp.experts.w13_weight"), _take_weight(weights, "mlp.experts.w2_weight"))
+        w13 = _take_weight(weights, "mlp.experts.w13_weight")
+        return cls(w13, _take_weight(weights, "mlp.experts.w2_weight"), dtype)
 
     def float_weights(self, experts: list[int]) -> tuple[Tensor, Tensor, Tensor]:
         """Gate and up [chosen, intermediate, hidden] and down [chosen, hidden, intermediate] weights."""
-        w13 = self.w13.decode(experts)
-        return w13[:, 0::2], w13[:, 1::2], self.w2.decode(experts)
+        w13 = self.w13.decode(experts).to(self.dtype)
+        return w13[:, 0::2], w13[:, 1::2], self.w2.decode(experts).to(self.dtype)
 
 
 def _take_weight(weights: dict[str, Tensor], name: str) -> Weight:
