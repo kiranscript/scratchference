@@ -26,7 +26,8 @@ SHARED: dict[str, Any] = dict(
     rel_l2_clip_threshold=0.5,
     mlp_gate_softcap=0.5,
     mlp_up_softcap=0.7,
-    rms_norm_eps=1e-6,
+    # Far from the default, so it shows if the attention residuals' fixed epsilon is mixed up with this one.
+    rms_norm_eps=1e-3,
     num_experts_per_tok=3,  # fewer than the 6 experts
     route_scale=3.0,
     n_layers_per_attn_res_block=2,

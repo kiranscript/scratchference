@@ -9,6 +9,9 @@ from torch import Tensor
 from scratchference.config import Config
 from scratchference.loading import PhysicalLayer
 
+# The reference fixes this for attention residuals, whatever `rms_norm_eps` says.
+ATTENTION_RESIDUAL_EPS = 1e-6
+
 
 def forward_layer(
     config: Config,
@@ -21,13 +24,17 @@ def forward_layer(
     """Apply a physical layer once.
 
     `block_states` [batch, sequence, blocks, hidden] are the states saved at earlier block boundaries. `positions`
-    [sequence] are token positions. `pass_index` is for looped layers; the others only ever run on pass 0.
+    [sequence] are token positions, one consecutive run. `pass_index` is for looped layers; the others only ever run
+    on pass 0.
     """
+    first = positions[:1]
+    if not torch.equal(positions, first + torch.arange(hidden_states.shape[1], device=positions.device)):
+        raise ValueError("positions must be consecutive, one per token: packed sequences are not supported")
     weights, eps = layer.weights, config.rms_norm_eps
 
     x = hidden_states
     if layer.attn_query is not None:
-        x = attention_residual(layer.attn_query, block_states, x, eps)
+        x = attention_residual(layer.attn_query, block_states, x)
     x = rms_norm(x, eps) * weights["attn_norm.weight"]
     attention_output = short_conv(local_attention(config, weights, x, positions), weights["attn_sconv.weight"])
 
@@ -38,7 +45,7 @@ def forward_layer(
     else:
         residual = hidden_states + attention_output
 
-    x = attention_residual(layer.mlp_query, block_states, residual, eps)
+    x = attention_residual(layer.mlp_query, block_states, residual)
     x = rms_norm(x, eps) * weights["mlp_norm.weight"]
     return residual + short_conv(moe(config, layer, x), weights["mlp_sconv.weight"])
 
@@ -66,9 +73,9 @@ def short_conv(x: Tensor, weight: Tensor) -> Tensor:
     return (convolved + x) / math.sqrt(taps + 1)
 
 
-def attention_residual(query: Tensor, block_states: Tensor, partial: Tensor, eps: float) -> Tensor:
+def attention_residual(query: Tensor, block_states: Tensor, partial: Tensor) -> Tensor:
     """At each position, a learned query attends over the block states plus the current partial state."""
-    states = rms_norm(torch.cat([block_states, partial.unsqueeze(-2)], dim=-2), eps)
+    states = rms_norm(torch.cat([block_states, partial.unsqueeze(-2)], dim=-2), ATTENTION_RESIDUAL_EPS)
     attention = torch.softmax(states @ query / math.sqrt(query.shape[-1]), dim=-1)
     return (attention.unsqueeze(-1) * states).sum(-2)
 
