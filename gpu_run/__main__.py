@@ -54,8 +54,10 @@ def full_model_summary(report: dict) -> list[str]:
             for gpu, memory in enumerate(measured["gpu_memory"] or [])
         ]
     if "tokens_per_second" in report:
-        speeds = report["tokens_per_second"].items()
-        lines += ["", "tokens/s: " + ", ".join(f"{name.replace('_', ' ')} {speed:.3g}" for name, speed in speeds if speed)]
+        speeds = [
+            f"{name.replace('_', ' ')} {speed:.3g}" for name, speed in report["tokens_per_second"].items() if speed
+        ]
+        lines += ["", "tokens/s: " + ", ".join(speeds)]
     if "transcript" in report:
         lines += ["", "transcript (transcript.md beside the report):"]
         lines += [
