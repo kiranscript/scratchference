@@ -1,5 +1,10 @@
 import pytest
-from tiny import reference_model
+import torch
+from tiny import reference_model, save_checkpoint
+
+# The tiny config's tensors are too small to gain from threads, and when other processes are busy, torch's threads
+# spend their time waiting for one another: the tests then run several times slower.
+torch.set_num_threads(1)
 
 
 @pytest.fixture(scope="session")
@@ -9,7 +14,4 @@ def reference():
 
 @pytest.fixture(scope="session")
 def checkpoint(reference, tmp_path_factory):
-    """The reference's weights, saved under the original checkpoint's tensor names."""
-    directory = tmp_path_factory.mktemp("tiny")
-    reference.save_pretrained(directory)
-    return directory / "model.safetensors"
+    return save_checkpoint(reference, tmp_path_factory.mktemp("tiny"))

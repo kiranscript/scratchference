@@ -1,5 +1,6 @@
 """The tiny config: random weights, built in the reference and loaded by the engine."""
 
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -18,6 +19,10 @@ GLOBAL_LAYERS = (3, 5, 7)
 
 # Settings that the engine and the reference name alike.
 SHARED: dict[str, Any] = dict(
+    num_hidden_layers=8,
+    unpadded_vocab_size=UNPADDED_VOCAB_SIZE,
+    final_logit_softcapping=2.0,  # small enough that it changes the logits
+    loop_num_passes=3,
     hidden_size=32,
     head_dim=12,
     d_rel=4,
@@ -39,35 +44,57 @@ SHARED: dict[str, Any] = dict(
 )
 HEADS, KV_HEADS = 4, 2
 
+# A second shape for the whole model, with blocks of three. In the one above, every local layer in the loop opens a
+# block. Here layers 4 and 7 are local and add their input, like most of the real loop. Layers 5, 8 and 11 are global.
+BLOCKS_OF_THREE: dict[str, Any] = dict(
+    num_hidden_layers=12,
+    n_layers_per_attn_res_block=3,
+    loop_layer_index_start=3,
+    loop_layer_index_end=9,
+    global_layers=(5, 8, 11),
+)
 
-def engine_config() -> Config:
-    return Config(num_attention_heads=HEADS, num_key_value_heads=KV_HEADS, global_layers=GLOBAL_LAYERS, **SHARED)
+
+def engine_config(**overrides: Any) -> Config:
+    settings = SHARED | {"global_layers": GLOBAL_LAYERS} | overrides
+    return Config(num_attention_heads=HEADS, num_key_value_heads=KV_HEADS, **settings)
 
 
-def reference_model() -> Inkling2LoopForCausalLM:
+def reference_model(**overrides: Any) -> Inkling2LoopForCausalLM:
+    shared = SHARED | overrides
+    global_layers = shared.pop("global_layers", GLOBAL_LAYERS)
     config = Inkling2LoopTextConfig(
         num_attention_heads=HEADS,
         num_key_value_heads=KV_HEADS,
         swa_num_attention_heads=HEADS,
         swa_num_key_value_heads=KV_HEADS,
-        swa_head_dim=SHARED["head_dim"],
-        num_hidden_layers=8,
-        layer_types=["hybrid" if i in GLOBAL_LAYERS else "hybrid_sliding" for i in range(8)],
+        swa_head_dim=shared["head_dim"],
+        layer_types=["hybrid" if i in global_layers else "hybrid_sliding" for i in range(shared["num_hidden_layers"])],
         vocab_size=64,
-        unpadded_vocab_size=UNPADDED_VOCAB_SIZE,
         eos_token_id=1,
         rel_extent=6,
         moe_intermediate_size=24,
         n_routed_experts=6,
-        loop_num_passes=3,
         loop_gate_rank=4,
         initializer_range=0.2,
-        **SHARED,
+        **shared,
     )
     torch.manual_seed(0)
     model = Inkling2LoopForCausalLM(config).eval()
     _randomize_constant_weights(model)
     return model
+
+
+def prompt() -> torch.Tensor:
+    """Random token ids [1, sequence] from the real vocabulary."""
+    generator = torch.Generator().manual_seed(1)
+    return torch.randint(0, UNPADDED_VOCAB_SIZE, (1, SEQUENCE_LENGTH), generator=generator)
+
+
+def save_checkpoint(model: Inkling2LoopForCausalLM, directory: Path) -> Path:
+    """The reference's weights, saved under the original checkpoint's tensor names."""
+    model.save_pretrained(directory)
+    return directory / "model.safetensors"
 
 
 def run_reference(model: torch.nn.Module, modules: list[torch.nn.Module], first_position: int = 0) -> list[list]:
@@ -78,11 +105,9 @@ def run_reference(model: torch.nn.Module, modules: list[torch.nn.Module], first_
         for module, kept in zip(modules, calls)
     ]
     try:
-        generator = torch.Generator().manual_seed(1)
-        token_ids = torch.randint(0, UNPADDED_VOCAB_SIZE, (1, SEQUENCE_LENGTH), generator=generator)
         position_ids = first_position + torch.arange(SEQUENCE_LENGTH)[None]
         with torch.no_grad():
-            model(token_ids, position_ids=position_ids, use_cache=False)
+            model(prompt(), position_ids=position_ids, use_cache=False)
     finally:
         for hook in hooks:
             hook.remove()

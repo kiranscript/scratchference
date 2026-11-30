@@ -5,6 +5,11 @@ from dataclasses import dataclass
 class Config:
     """The defaults are Inkling 2 Mini. Tests override them with the tiny config. Names follow the reference's."""
 
+    num_hidden_layers: int = 24
+    # The rows of the unembedding that are tokens. The checkpoint pads it with more.
+    unpadded_vocab_size: int = 200058
+    final_logit_softcapping: float = 30.0
+    loop_num_passes: int = 3
     hidden_size: int = 2304
     num_attention_heads: int = 24
     num_key_value_heads: int = 8
@@ -24,3 +29,15 @@ class Config:
     route_scale: float = 8.0
     mlp_gate_softcap: float = 4.0
     mlp_up_softcap: float = 25.0
+
+    def __post_init__(self):
+        block = self.n_layers_per_attn_res_block
+        start, end = self.loop_layer_index_start, self.loop_layer_index_end
+        # Messages are made from block states picked by position, which assumes the loop spans whole blocks.
+        if not 0 < start < end <= self.num_hidden_layers or start % block or end % block:
+            raise ValueError(
+                f"the loop, layers {start} up to {end}, must come after a prelude, lie within the "
+                f"{self.num_hidden_layers} layers and start and end on a block boundary (every {block} layers)"
+            )
+        if self.loop_num_passes < 1:
+            raise ValueError(f"loop_num_passes must be at least 1, not {self.loop_num_passes}")
