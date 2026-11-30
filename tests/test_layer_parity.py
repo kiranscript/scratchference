@@ -1,6 +1,6 @@
 import pytest
 import torch
-from tiny import SEQUENCE_LENGTH, UNPADDED_VOCAB_SIZE, engine_config
+from tiny import SEQUENCE_LENGTH, engine_config, run_reference
 from tolerances import LAYER_PARITY_MAX_ABS_DIFF
 
 from scratchference.layer import forward_layer
@@ -9,21 +9,8 @@ from scratchference.loading import load_layer
 
 def capture_layer_application(reference, layer_index, first_position=0):
     """Run the whole reference and keep what one physical layer received and returned on its first application."""
-    captured = []
-
-    def keep(module, args, kwargs, output):
-        captured.append((args, kwargs, output))
-
-    hook = reference.model.layers[layer_index].register_forward_hook(keep, with_kwargs=True)
-    try:
-        generator = torch.Generator().manual_seed(1)
-        token_ids = torch.randint(0, UNPADDED_VOCAB_SIZE, (1, SEQUENCE_LENGTH), generator=generator)
-        position_ids = first_position + torch.arange(SEQUENCE_LENGTH)[None]
-        with torch.no_grad():
-            reference(token_ids, position_ids=position_ids, use_cache=False)
-    finally:
-        hook.remove()
-    (hidden_states, block_states), kwargs, output = captured[0]
+    [calls] = run_reference(reference, [reference.model.layers[layer_index]], first_position)
+    (hidden_states, block_states), kwargs, output = calls[0]
     return hidden_states, block_states, kwargs["position_ids"][0], output
 
 

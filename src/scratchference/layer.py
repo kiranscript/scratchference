@@ -20,17 +20,21 @@ def forward_layer(
     block_states: Tensor,
     positions: Tensor,
     pass_index: int = 0,
+    messages: Tensor | None = None,
 ) -> Tensor:
     """Apply a physical layer once.
 
     `block_states` [batch, sequence, blocks, hidden] are the states saved at earlier block boundaries. `positions`
     [sequence] are token positions, one consecutive run; global layers log-scale by them, but attention measures
     distance by place in the sequence, not from them. `pass_index` is for looped layers; the others only ever run on
-    pass 0.
+    pass 0. `messages` [batch, sequence, 4, hidden], in query, key, value and MLP order, are what a loop layer receives
+    on every pass after the first.
     """
     first = positions[:1]
     if not torch.equal(positions, first + torch.arange(hidden_states.shape[1], device=positions.device)):
         raise ValueError("positions must be consecutive, one per token: packed sequences are not supported")
+    if (messages is not None) != (pass_index > 0):
+        raise ValueError("a layer receives messages on every pass after the first, and only then")
     weights, eps = layer.weights, config.rms_norm_eps
 
     # A global layer has separate query, key and value inputs, each with its own norm. A local layer shares one.
@@ -41,9 +45,12 @@ def forward_layer(
     else:
         queries = layer.attn_query.view(len(norms), -1)
         inputs = [attention_residual(query, block_states, hidden_states) for query in queries]
-    inputs = [rms_norm(x, eps) * weights[f"{norm}.weight"] for x, norm in zip(inputs, norms)]
     if not is_global:
-        inputs = inputs * 3
+        inputs, norms = inputs * 3, norms * 3
+    if messages is not None:
+        gated = zip(("attn", "k", "v"), inputs, messages.unbind(-2))
+        inputs = [message_gate(config, weights, name, x, message) for name, x, message in gated]
+    inputs = [rms_norm(x, eps) * weights[f"{norm}.weight"] for x, norm in zip(inputs, norms)]
     attention_output = attention(config, weights, *inputs, positions, is_global)
     attention_output = short_conv(attention_output, weights["attn_sconv.weight"])
 
@@ -55,8 +62,23 @@ def forward_layer(
         residual = hidden_states + attention_output
 
     x = attention_residual(layer.mlp_query, block_states, residual)
+    if messages is not None:
+        x = message_gate(config, weights, "mlp", x, messages[..., 3, :])
     x = rms_norm(x, eps) * weights["mlp_norm.weight"]
     return residual + short_conv(moe(config, layer, x), weights["mlp_sconv.weight"])
+
+
+def loop_messages(config: Config, layer: PhysicalLayer, block_states: Tensor, final_state: Tensor) -> Tensor:
+    """The messages a loop layer receives on a later pass, [batch, sequence, 4, hidden], from the pass before it.
+
+    `block_states` are all those saved up to the end of the previous pass, the prelude's included, and `final_state`
+    [batch, sequence, hidden] is what that pass ended with. Each of the layer's four learned queries attends over the
+    states the previous pass saved inside the loop, plus `final_state`. The loop's own input, the first state saved
+    inside the loop, is left out.
+    """
+    prelude_blocks = config.loop_layer_index_start // config.n_layers_per_attn_res_block
+    sources = block_states[..., prelude_blocks + 1 :, :]
+    return torch.stack([attention_residual(query, sources, final_state) for query in layer.message_queries], dim=-2)
 
 
 def rms_norm(x: Tensor, eps: float) -> Tensor:
@@ -105,6 +127,19 @@ def attention_residual(query: Tensor, block_states: Tensor, partial: Tensor) -> 
     states = rms_norm(torch.cat([block_states, partial.unsqueeze(-2)], dim=-2), ATTENTION_RESIDUAL_EPS)
     attention = torch.softmax(states @ query / math.sqrt(query.shape[-1]), dim=-1)
     return (attention.unsqueeze(-1) * states).sum(-2)
+
+
+def message_gate(config: Config, weights: dict[str, Tensor], name: str, x: Tensor, message: Tensor) -> Tensor:
+    """Mix a message into one of a loop layer's inputs: forget some of the input and gain some of the message.
+
+    `name` is the input's in the checkpoint, where the query's is `attn`. All of a physical layer's passes share it.
+    """
+    eps = config.rms_norm_eps
+    gate_input = torch.cat([rms_norm(x, eps), rms_norm(message, eps)], dim=-1)
+    low_rank = gate_input @ weights[f"controllers.{name}.down_weight"].T
+    forget = torch.tanh(low_rank @ weights[f"controllers.{name}.forget_weight"].T)
+    gain = torch.tanh(low_rank @ weights[f"controllers.{name}.gain_weight"].T)
+    return (1 - forget) * x + gain * message
 
 
 def attention(
