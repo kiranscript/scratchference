@@ -31,3 +31,5 @@ torch = { index = "pytorch-cpu" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# `gpu_run` drives the GPU run from this repo. It isn't part of the engine's package.
+pythonpath = ["."]

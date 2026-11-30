@@ -1,5 +1,6 @@
 """The whole text model: token ids in, logits out."""
 
+from collections.abc import Callable
 from typing import NamedTuple
 
 import torch
@@ -26,8 +27,25 @@ class States(NamedTuple):
     block_states: Tensor  # [batch, sequence, blocks, hidden], saved at the block boundaries so far
 
 
+class LayerApplication(NamedTuple):
+    """One execution of a physical layer in a forward pass: what it received and what it returned."""
+
+    layer_index: int
+    pass_index: int
+    hidden_states: Tensor
+    block_states: Tensor
+    messages: Tensor | None
+    positions: Tensor
+    output: Tensor
+
+
 def forward_model(
-    config: Config, model: Model, token_ids: Tensor, cache: Cache | None = None, logits_for_last: int | None = None
+    config: Config,
+    model: Model,
+    token_ids: Tensor,
+    cache: Cache | None = None,
+    logits_for_last: int | None = None,
+    observe: Callable[[LayerApplication], None] | None = None,
 ) -> Tensor:
     """Next-token logits [batch, sequence, unpadded vocab] at the positions of `token_ids` [batch, sequence].
 
@@ -36,7 +54,8 @@ def forward_model(
     before it. The coda continues from the last pass.
 
     With a `cache`, `token_ids` continue the sequences it has seen, and it takes them in. Only the last
-    `logits_for_last` positions get logits, all of them by default.
+    `logits_for_last` positions get logits, all of them by default. `observe` is called with every layer application
+    as it finishes.
     """
     eps = config.rms_norm_eps
     past = 0 if cache is None else cache.length
@@ -56,6 +75,12 @@ def forward_model(
             output = forward_layer(
                 config, layer, hidden_states, block_states, positions, pass_index, messages, cache
             )
+            if observe is not None:
+                observe(
+                    LayerApplication(
+                        layer.index, pass_index, hidden_states, block_states, messages, positions, output
+                    )
+                )
             if opens_block(config, layer.index):
                 block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
             hidden_states = output
