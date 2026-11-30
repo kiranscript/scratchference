@@ -13,8 +13,16 @@ A physical layer is one of the 24 sets of decoder weights. A layer application i
 _Avoid_: effective layer, virtual layer
 
 **Loop** / **Pass**:
-The loop is physical layers 6–17, which run several times with the same weights. A pass is one trip through the loop.
+The loop is physical layers 6–17, which run several times with the same weights. A pass is one trip through the loop. Every pass after the first restarts from the prelude's output and receives messages from the previous pass, rather than continuing from where the previous pass ended.
 _Avoid_: recurrence, iteration
+
+**Message**:
+What a later pass receives from the previous pass, one for each of a loop layer's query, key, value and MLP inputs.
+_Avoid_: controller, cross-pass state
+
+**Block**:
+A group of 6 consecutive physical layers. The model's attention residuals read the states saved at block boundaries.
+_Avoid_: stage, segment
 
 **Reference**:
 The transformers implementation of Inkling 2 Mini. When the engine disagrees with it, the engine is wrong.
@@ -27,3 +35,11 @@ _Avoid_: toy model, mini model
 **Parity**:
 The engine and the reference produce matching logits for the same weights and inputs, within a stated tolerance.
 _Avoid_: correctness, equivalence
+
+**Layer parity**:
+Parity for a single physical layer loaded with real checkpoint weights. It is the closest check to the full model that fits in memory.
+_Avoid_: real-weight test, partial parity
+
+**Transcript**:
+The saved output for the fixed set of prompts. A person reads it to judge whether the real checkpoint is coherent.
+_Avoid_: sample output, demo

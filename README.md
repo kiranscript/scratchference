@@ -4,9 +4,7 @@ A minimal from-scratch PyTorch inference engine for [Inkling 2 Mini](https://hug
 
 ## Where it runs
 
-Develop and run fast tests locally on CPU. Run the real checkpoint on a cloud GPU: the text model needs about 18.9 GB, so use Kaggle 2×T4 (with layers split across the two GPUs) or one Colab L4 or A100. A single 16 GB T4 is too small. T4s have no BF16 support, so on them the engine computes in FP16 and keeps norms, softmax and softcaps in FP32.
-
-**Open:** the default GPU target hasn't been picked yet.
+Develop and run fast tests locally on CPU. Run the real checkpoint on **Kaggle 2×T4**, the default target. The text model needs about 18.9 GB, so its layers are split across the two GPUs. T4s have no BF16 support, so the engine computes in FP16 and keeps norms, softmax and softcaps in FP32. A Colab L4 or A100 also works, on one GPU. A single 16 GB T4 is too small.
 
 ## The model
 
