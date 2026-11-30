@@ -7,7 +7,7 @@ from transformers import Inkling2LoopForCausalLM, Inkling2LoopTextConfig
 
 from scratchference.config import Config
 
-# Longer than the sliding window.
+# Longer than the sliding window, the log-scaling floor and the relative extent.
 SEQUENCE_LENGTH = 12
 
 # Smaller than the padded `vocab_size` of 64, as in the real checkpoint.
@@ -34,6 +34,8 @@ SHARED: dict[str, Any] = dict(
     loop_layer_index_start=2,
     loop_layer_index_end=6,
     sliding_window_size=4,
+    log_scaling_n_floor=6,
+    log_scaling_alpha=0.7,  # far from the default, so log-scaling changes the values
 )
 HEADS, KV_HEADS = 4, 2
 
@@ -55,7 +57,6 @@ def reference_model() -> Inkling2LoopForCausalLM:
         unpadded_vocab_size=UNPADDED_VOCAB_SIZE,
         eos_token_id=1,
         rel_extent=6,
-        log_scaling_n_floor=6,
         moe_intermediate_size=24,
         n_routed_experts=6,
         loop_num_passes=3,
