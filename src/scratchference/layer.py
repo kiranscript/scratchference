@@ -24,8 +24,8 @@ def forward_layer(
     """Apply a physical layer once.
 
     `block_states` [batch, sequence, blocks, hidden] are the states saved at earlier block boundaries. `positions`
-    [sequence] are token positions, one consecutive run. `pass_index` is for looped layers; the others only ever run
-    on pass 0.
+    [sequence] are token positions, one consecutive run; local attention measures distance by place in the sequence,
+    not from them. `pass_index` is for looped layers; the others only ever run on pass 0.
     """
     first = positions[:1]
     if not torch.equal(positions, first + torch.arange(hidden_states.shape[1], device=positions.device)):
@@ -36,7 +36,7 @@ def forward_layer(
     if layer.attn_query is not None:
         x = attention_residual(layer.attn_query, block_states, x)
     x = rms_norm(x, eps) * weights["attn_norm.weight"]
-    attention_output = short_conv(local_attention(config, weights, x, positions), weights["attn_sconv.weight"])
+    attention_output = short_conv(local_attention(config, weights, x), weights["attn_sconv.weight"])
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
     if layer.index % config.n_layers_per_attn_res_block == 0:
@@ -80,7 +80,7 @@ def attention_residual(query: Tensor, block_states: Tensor, partial: Tensor) -> 
     return (attention.unsqueeze(-1) * states).sum(-2)
 
 
-def local_attention(config: Config, weights: dict[str, Tensor], x: Tensor, positions: Tensor) -> Tensor:
+def local_attention(config: Config, weights: dict[str, Tensor], x: Tensor) -> Tensor:
     """Sliding-window attention with relative-position logits, an attention sink and a gated output."""
     batch, length, _ = x.shape
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
@@ -100,8 +100,9 @@ def local_attention(config: Config, weights: dict[str, Tensor], x: Tensor, posit
     k = k.repeat_interleave(heads // kv_heads, dim=1)
     v = v.repeat_interleave(heads // kv_heads, dim=1)
 
-    # distance[query, key] is how many tokens the key lies behind the query.
-    distance = positions[:, None] - positions[None, :]
+    # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
+    offsets = torch.arange(length, device=x.device)
+    distance = offsets[:, None] - offsets[None, :]
     logits = q @ k.transpose(2, 3) / math.sqrt(config.head_dim)
     relative_states = project("wr_du").view(batch, length, heads, config.d_rel)
     logits = logits + relative_logits(config, weights, relative_states, distance)
