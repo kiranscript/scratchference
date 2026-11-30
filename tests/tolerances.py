@@ -2,3 +2,6 @@
 
 # Layer parity on the tiny config: max absolute difference, FP32 on CPU.
 LAYER_PARITY_MAX_ABS_DIFF = 1e-4
+
+# Expert-weight decoding against the reference's decoder and hand-computed values, FP32: max relative difference.
+DECODER_MAX_RELATIVE_DIFF = 1e-6
