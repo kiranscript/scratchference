@@ -15,4 +15,10 @@ jobs:
           version: "0.12.3"
           enable-cache: true
       - run: uv sync --locked
+      # The pinned checkpoint's tokenizer, chat template and configs, which the prompt-token test reads.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/scratchference
+          key: pinned-checkpoint-files-${{ hashFiles('tests/pinned_files.py', 'tests/fixtures/experts/manifest.json') }}
+      - run: uv run python tests/pinned_files.py
       - run: uv run pytest

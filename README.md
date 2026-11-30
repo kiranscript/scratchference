@@ -13,11 +13,28 @@ uv run pytest
 
 The tests build a tiny config in the reference, load its random weights into the engine and compare the two on the CPU. Tolerances are in [tests/tolerances.py](tests/tolerances.py).
 
+The prompt-token test reads the checkpoint's tokenizer, chat template and configs (about 26 MB). The first run fetches them from Hugging Face, anonymously and at the revision pinned in [tests/fixtures/experts/manifest.json](tests/fixtures/experts/manifest.json), into `~/.cache/scratchference/`.
+
 The expert-weight decoders are checked offline on small slices of the real checkpoint, whose byte ranges are pinned in [tests/fixtures/experts/manifest.json](tests/fixtures/experts/manifest.json). To fetch those ranges again and compare them with the committed slices:
 
 ```sh
 REFETCH_FIXTURES=1 uv run pytest tests/test_expert_fixtures_live.py
 ```
+
+## Generating text
+
+`ChatTokenizer` reads `tokenizer.json` and `chat_template.jinja` from a directory, and `generate` continues the prompt until the end-of-sequence token or the max-new-tokens limit:
+
+```python
+config = Config()
+chat = ChatTokenizer(files)
+model = load_model(checkpoint, config)
+prompt = chat.encode_chat([{"role": "user", "content": "Why is the sky blue?"}], reasoning_effort=0.0)
+result = generate(config, model, prompt, max_new_tokens=512, sampling=Sampling(temperature=0))
+print(chat.decode(result.token_ids))
+```
+
+`Sampling()` is temperature 1.0 with top-p and top-k off. Temperature 0 is greedy. For repeatable sampling, pass `generate` a seeded `torch.Generator`.
 
 ## Where it runs
 

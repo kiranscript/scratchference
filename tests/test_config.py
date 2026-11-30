@@ -24,3 +24,7 @@ def test_config_rejects_loop_bounds(overrides):
 def test_config_rejects_fewer_than_one_pass():
     with pytest.raises(ValueError, match="loop_num_passes"):
         Config(loop_num_passes=0)
+
+
+def test_v1_runs_one_sequence_by_default():
+    assert Config().max_batch_size == 1
