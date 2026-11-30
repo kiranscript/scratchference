@@ -2,6 +2,17 @@
 
 A minimal from-scratch PyTorch inference engine for [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini), text only. The goals are full freedom to change any part of inference, minimal code and fast tests. Decisions are recorded in [docs/adr/](docs/adr/) and vocabulary in [GLOSSARY.md](GLOSSARY.md).
 
+## Setup
+
+You need [uv](https://docs.astral.sh/uv/). This installs everything, with CPU-only torch:
+
+```sh
+uv sync
+uv run pytest
+```
+
+The tests build a tiny config in the reference, load its random weights into the engine and compare the two on the CPU. Tolerances are in [tests/tolerances.py](tests/tolerances.py).
+
 ## Where it runs
 
 Develop and run fast tests locally on CPU. Run the real checkpoint on **Kaggle 2×T4**, the default target. The text model needs about 18.9 GB, so its layers are split across the two GPUs. T4s have no BF16 support, so the engine computes in FP16 and keeps norms, softmax and softcaps in FP32. A Colab L4 or A100 also works, on one GPU. A single 16 GB T4 is too small.

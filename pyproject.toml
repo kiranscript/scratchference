@@ -1,0 +1,33 @@
+[project]
+name = "scratchference"
+version = "0.1.0"
+description = "A from-scratch inference engine for Inkling 2 Mini"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "safetensors>=0.8.0",
+    "torch>=2.8",
+]
+
+[dependency-groups]
+# The reference is pinned exactly, so that it never changes silently. Tests only.
+test = ["pytest>=8", "transformers==5.24.1"]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["test"]
+
+# CPU-only torch, for the laptop and CI.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

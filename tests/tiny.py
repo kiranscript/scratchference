@@ -1,0 +1,75 @@
+"""The tiny config: random weights, built in the reference and loaded by the engine."""
+
+from typing import Any
+
+import torch
+from transformers import Inkling2LoopForCausalLM, Inkling2LoopTextConfig
+
+from scratchference.config import Config
+
+# Longer than the sliding window.
+SEQUENCE_LENGTH = 12
+
+# Physical layers 3, 5 and 7 are global: both blocks inside the loop have a local and a global layer.
+GLOBAL_LAYERS = (3, 5, 7)
+
+# Settings that the engine and the reference name alike.
+SHARED: dict[str, Any] = dict(
+    hidden_size=32,
+    head_dim=12,
+    d_rel=4,
+    # Small enough that clipping and the softcaps change the values.
+    qk_l2_clip_threshold=1.0,
+    rel_l2_clip_threshold=0.5,
+    mlp_gate_softcap=0.5,
+    mlp_up_softcap=0.7,
+    rms_norm_eps=1e-6,
+    num_experts_per_tok=3,  # fewer than the 6 experts
+    route_scale=3.0,
+    n_layers_per_attn_res_block=2,
+    loop_layer_index_start=2,
+    loop_layer_index_end=6,
+    sliding_window_size=4,
+)
+HEADS, KV_HEADS = 4, 2
+
+
+def engine_config() -> Config:
+    return Config(num_attention_heads=HEADS, num_key_value_heads=KV_HEADS, global_layers=GLOBAL_LAYERS, **SHARED)
+
+
+def reference_model() -> Inkling2LoopForCausalLM:
+    config = Inkling2LoopTextConfig(
+        num_attention_heads=HEADS,
+        num_key_value_heads=KV_HEADS,
+        swa_num_attention_heads=HEADS,
+        swa_num_key_value_heads=KV_HEADS,
+        swa_head_dim=SHARED["head_dim"],
+        num_hidden_layers=8,
+        layer_types=["hybrid" if i in GLOBAL_LAYERS else "hybrid_sliding" for i in range(8)],
+        vocab_size=64,
+        unpadded_vocab_size=56,
+        eos_token_id=1,
+        rel_extent=6,
+        log_scaling_n_floor=6,
+        moe_intermediate_size=24,
+        n_routed_experts=6,
+        loop_num_passes=3,
+        loop_gate_rank=4,
+        initializer_range=0.2,
+        **SHARED,
+    )
+    torch.manual_seed(0)
+    model = Inkling2LoopForCausalLM(config).eval()
+    _randomize_constant_weights(model)
+    return model
+
+
+@torch.no_grad()
+def _randomize_constant_weights(model: torch.nn.Module) -> None:
+    """The reference starts some weights at all zeros or all ones, which would hide a missing or misplaced one."""
+    for tensor in [*model.parameters(), *model.buffers()]:
+        if torch.all(tensor == 0):
+            tensor.normal_(0.0, 0.2)
+        elif torch.all(tensor == 1):
+            tensor.normal_(1.0, 0.5)
