@@ -129,6 +129,49 @@ def test_cached_sequences_in_a_batch_do_not_mix(reference, model):
     with torch.no_grad():
         expected = reference(token_ids, use_cache=False).logits
 
-    actual = run_in_pieces(engine_config(), model, token_ids, [3, 6, 1, 1, 1])
+    actual = run_in_pieces(engine_config(max_batch_size=2), model, token_ids, [3, 6, 1, 1, 1])
 
     assert max_abs_diff(actual, expected) <= MODEL_PARITY_MAX_ABS_DIFF
+
+
+@pytest.mark.parametrize("run", [forward_model, prefill])
+def test_more_sequences_than_the_batch_size_are_refused(model, expected, run):
+    config = engine_config()
+    cache = Cache(config)
+
+    with pytest.raises(ValueError, match="2 sequences exceed the batch size of 1"):
+        run(config, model, torch.cat([prompt(), prompt()]), cache)
+
+    # Nothing was taken in.
+    assert cache.length == 0
+    assert max_abs_diff(prefill(config, model, prompt(), cache), expected[:, -1:]) <= MODEL_PARITY_MAX_ABS_DIFF
+
+
+# Keeping more would not change any logit, as attention hides what is outside the window, but would cost memory: over
+# the whole context in the real model. So this looks at what the cache hands the tokens that come next.
+@pytest.mark.parametrize("pieces", [[1] * 11, [9, 1, 1]], ids=["token-by-token", "after-a-long-chunk"])
+def test_a_local_layer_keeps_only_the_last_window_minus_one_positions(pieces):
+    config = engine_config()
+    assert config.sliding_window_size == 4 and 0 not in config.global_layers
+    entry = Cache(config).layer(0, 0)
+    # Each token's key and value hold its place in the sequence.
+    places = torch.arange(11.0).view(1, 1, -1, 1)
+
+    seen = 0
+    for chunk in places.split(pieces, dim=2):
+        keys, values = entry.extend_keys_values(chunk, -chunk)
+        # The 3 tokens before the chunk, as far as there are any, then the chunk's own.
+        expected = places[:, :, max(seen - 3, 0) : seen + chunk.shape[2]]
+        assert torch.equal(keys, expected) and torch.equal(values, -expected)
+        seen += chunk.shape[2]
+
+
+def test_a_global_layer_keeps_every_position():
+    config = engine_config()
+    entry = Cache(config).layer(config.global_layers[0], 0)
+    places = torch.arange(11.0).view(1, 1, -1, 1)
+
+    for chunk in places.split(1, dim=2):
+        keys, values = entry.extend_keys_values(chunk, -chunk)
+
+    assert torch.equal(keys, places) and torch.equal(values, -places)

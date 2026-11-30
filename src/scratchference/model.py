@@ -6,7 +6,7 @@ from typing import NamedTuple
 import torch
 from torch import Tensor
 
-from scratchference.cache import Cache, check_context_cap
+from scratchference.cache import Cache, check_limits
 from scratchference.config import Config
 from scratchference.layer import attention_residual, forward_layer, loop_messages, opens_block, rms_norm, softcap
 from scratchference.loading import Model, PhysicalLayer
@@ -125,7 +125,7 @@ def prefill(config: Config, model: Model, token_ids: Tensor, cache: Cache) -> Te
     Returns the next-token logits [batch, 1, unpadded vocab] after the last token.
     """
     # The whole of it, so that a prompt that is too long fails before any of it has run.
-    check_context_cap(config, cache.length, token_ids.shape[1])
+    check_limits(config, cache.length, *token_ids.shape)
     *earlier, last = token_ids.split(config.prefill_chunk_size, dim=1)
     for chunk in earlier:
         forward_model(config, model, chunk, cache, logits_for_last=0)

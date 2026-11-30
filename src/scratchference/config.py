@@ -9,6 +9,8 @@ class Config:
     # The rows of the unembedding that are tokens. The checkpoint pads it with more.
     unpadded_vocab_size: int = 200058
     final_logit_softcapping: float = 30.0
+    # The token a sequence ends with. Generation stops there.
+    eos_token_id: int = 200006
     loop_num_passes: int = 3
     hidden_size: int = 2304
     num_attention_heads: int = 24
@@ -30,6 +32,8 @@ class Config:
     mlp_gate_softcap: float = 4.0
     mlp_up_softcap: float = 25.0
     # The engine's own limits, which the reference's config lacks.
+    # The batch size: the most sequences run at once. v1 runs one, though the cache keeps a batch dimension.
+    max_batch_size: int = 1
     # The most tokens a sequence may have. Global layers set aside cache room for this many.
     max_context_length: int = 32768
     # The most tokens `prefill` runs through the model at once, which bounds its scratch memory. The budget at the
