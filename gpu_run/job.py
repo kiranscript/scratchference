@@ -70,7 +70,9 @@ def run_stages(stages: list[Stage], results: Path) -> bool:
 
 
 def check_fp8_conversion(device: str) -> None:
-    """Every FP8 E4M3 byte converts on `device` to the value the format gives it, in FP16 and in FP32."""
+    """Every FP8 E4M3 byte converts on `device` to the value the format gives it, in FP16 and in FP32. The tensor is
+    indexed first, as the expert decoders index it to pick experts.
+    """
 
     def value(byte: int) -> float:
         sign, exponent, mantissa = -1.0 if byte & 0x80 else 1.0, (byte >> 3) & 0xF, byte & 0x7
@@ -80,9 +82,9 @@ def check_fp8_conversion(device: str) -> None:
             return sign * mantissa / 8 * 2.0**-6
         return sign * (1 + mantissa / 8) * 2.0 ** (exponent - 7)
 
-    packed = torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn).to(device)
+    packed = torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn).view(16, 16).to(device)
     for dtype in (torch.float16, torch.float32):
-        actual = packed.to(dtype).cpu()
+        actual = packed[list(range(16))].to(dtype).flatten().cpu()
         expected = torch.tensor([value(byte) for byte in range(256)], dtype=dtype)
         wrong = ~((actual == expected) | (actual.isnan() & expected.isnan()))
         if wrong.any():
