@@ -70,6 +70,25 @@ def reference_model() -> Inkling2LoopForCausalLM:
     return model
 
 
+def run_reference(model: torch.nn.Module, modules: list[torch.nn.Module], first_position: int = 0) -> list[list]:
+    """Run the whole reference on a prompt and keep every call of each of its `modules`: (args, kwargs, output)."""
+    calls: list[list] = [[] for _ in modules]
+    hooks = [
+        module.register_forward_hook(lambda _, *call, kept=kept: kept.append(call), with_kwargs=True)
+        for module, kept in zip(modules, calls)
+    ]
+    try:
+        generator = torch.Generator().manual_seed(1)
+        token_ids = torch.randint(0, UNPADDED_VOCAB_SIZE, (1, SEQUENCE_LENGTH), generator=generator)
+        position_ids = first_position + torch.arange(SEQUENCE_LENGTH)[None]
+        with torch.no_grad():
+            model(token_ids, position_ids=position_ids, use_cache=False)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    return calls
+
+
 @torch.no_grad()
 def _randomize_constant_weights(model: torch.nn.Module) -> None:
     """The reference starts some weights at all zeros or all ones, which would hide a missing or misplaced one."""
