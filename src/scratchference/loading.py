@@ -46,6 +46,11 @@ class PhysicalLayer:
     def device(self) -> torch.device:
         return self.mlp_query.device
 
+    @property
+    def compute_dtype(self) -> torch.dtype:
+        """The compute precision, as the layer's weights show it."""
+        return self.weights["attn.wq_du.weight"].dtype
+
 
 @dataclass
 class Model:
