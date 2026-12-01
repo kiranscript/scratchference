@@ -1,0 +1,537 @@
+{
+  "run_id": "20261130-205919-6e0b",
+  "commit": "940732b0c1136349618b5cdc5e1c0634bca8f720",
+  "uncommitted_changes": false,
+  "device": "cpu",
+  "status": "passed",
+  "stages": [
+    {
+      "name": "disk preflight",
+      "status": "passed",
+      "seconds": 0.0,
+      "free_gb": 2698.4
+    },
+    {
+      "name": "internet preflight",
+      "status": "passed",
+      "seconds": 1.0
+    },
+    {
+      "name": "install",
+      "status": "passed",
+      "seconds": 84.9
+    },
+    {
+      "name": "preflights",
+      "status": "passed",
+      "seconds": 0.0
+    },
+    {
+      "name": "download",
+      "status": "passed",
+      "seconds": 105.5
+    },
+    {
+      "name": "layer parity",
+      "status": "passed",
+      "seconds": 665.3
+    },
+    {
+      "name": "perplexity",
+      "status": "passed",
+      "seconds": 416.6
+    },
+    {
+      "name": "context cap",
+      "status": "passed",
+      "seconds": 210.9
+    },
+    {
+      "name": "transcript",
+      "status": "passed",
+      "seconds": 1620.3
+    }
+  ],
+  "environment": {
+    "python": "3.12.3",
+    "torch": "2.14.1+cu126",
+    "cuda": "12.6",
+    "free_disk_gb_after_install": 2691.5
+  },
+  "checkpoint": {
+    "repo": "thinkingmachines/Inkling-2-Mini",
+    "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+    "file": "model-00001-of-00001.safetensors",
+    "bytes": 19526019168
+  },
+  "layer_parity": {
+    "engine": {
+      "device": "cpu",
+      "compute_dtype": "torch.float32"
+    },
+    "reference": "FP32 on the CPU",
+    "passage_tokens": 339,
+    "load_seconds": 5.4,
+    "gpu_memory_after_loading_gib": null,
+    "cases": [
+      {
+        "layer": 0,
+        "pass": 0,
+        "relative_l2": 2.1868154805090634e-07,
+        "median_position_relative_l2": 1.963594856253238e-07,
+        "worst_position_relative_l2": 4.1511734279856606e-07,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.4491868434538276,
+        "min_cosine": 0.9999999999999404,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.99
+      },
+      {
+        "layer": 1,
+        "pass": 0,
+        "relative_l2": 1.9204340256511756e-07,
+        "median_position_relative_l2": 1.8175686954243654e-07,
+        "worst_position_relative_l2": 3.7372343496372053e-07,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 1.2510564373904616,
+        "min_cosine": 0.9999999999999459,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.85
+      },
+      {
+        "layer": 5,
+        "pass": 0,
+        "relative_l2": 1.493441420159632e-07,
+        "median_position_relative_l2": 1.3669535947934463e-07,
+        "worst_position_relative_l2": 2.840413843923786e-07,
+        "max_abs_difference": 6.103515625e-05,
+        "reference_rms": 9.120995797649774,
+        "min_cosine": 0.9999999999999654,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.93
+      },
+      {
+        "layer": 6,
+        "pass": 0,
+        "relative_l2": 2.123187599424044e-07,
+        "median_position_relative_l2": 1.9505936071350033e-07,
+        "worst_position_relative_l2": 3.750232659246549e-07,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 0.4317853567927527,
+        "min_cosine": 0.999999999999954,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.88
+      },
+      {
+        "layer": 6,
+        "pass": 1,
+        "relative_l2": 1.634537006137977e-07,
+        "median_position_relative_l2": 1.5580634854379725e-07,
+        "worst_position_relative_l2": 2.8766937925637353e-07,
+        "max_abs_difference": 1.1444091796875e-05,
+        "reference_rms": 0.8067162090790145,
+        "min_cosine": 0.999999999999958,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.92
+      },
+      {
+        "layer": 6,
+        "pass": 2,
+        "relative_l2": 1.6415977309259193e-07,
+        "median_position_relative_l2": 1.564415936814342e-07,
+        "worst_position_relative_l2": 3.298458596505877e-07,
+        "max_abs_difference": 1.1444091796875e-05,
+        "reference_rms": 1.0722343093573408,
+        "min_cosine": 0.9999999999999595,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.91
+      },
+      {
+        "layer": 7,
+        "pass": 0,
+        "relative_l2": 2.1042863916418132e-07,
+        "median_position_relative_l2": 2.0602487396605165e-07,
+        "worst_position_relative_l2": 3.732480729200562e-07,
+        "max_abs_difference": 5.7220458984375e-06,
+        "reference_rms": 0.8025000811042764,
+        "min_cosine": 0.9999999999999329,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.89
+      },
+      {
+        "layer": 7,
+        "pass": 1,
+        "relative_l2": 1.4805430282540758e-07,
+        "median_position_relative_l2": 1.4445999183950728e-07,
+        "worst_position_relative_l2": 2.7840743666234105e-07,
+        "max_abs_difference": 1.1444091796875e-05,
+        "reference_rms": 1.3837010584263456,
+        "min_cosine": 0.9999999999999677,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.95
+      },
+      {
+        "layer": 7,
+        "pass": 2,
+        "relative_l2": 1.3572125015788417e-07,
+        "median_position_relative_l2": 1.333258418066168e-07,
+        "worst_position_relative_l2": 2.1594952003418488e-07,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 1.7801400551913604,
+        "min_cosine": 0.999999999999976,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.91
+      },
+      {
+        "layer": 11,
+        "pass": 0,
+        "relative_l2": 2.4686844282270034e-07,
+        "median_position_relative_l2": 2.3781202938905304e-07,
+        "worst_position_relative_l2": 5.862877487154638e-07,
+        "max_abs_difference": 3.0517578125e-05,
+        "reference_rms": 4.33334188549798,
+        "min_cosine": 0.9999999999998328,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.86
+      },
+      {
+        "layer": 11,
+        "pass": 1,
+        "relative_l2": 2.172261565707917e-07,
+        "median_position_relative_l2": 2.1177176090589872e-07,
+        "worst_position_relative_l2": 3.3124023915464774e-07,
+        "max_abs_difference": 1.52587890625e-05,
+        "reference_rms": 4.3865378596496685,
+        "min_cosine": 0.9999999999999458,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.9
+      },
+      {
+        "layer": 11,
+        "pass": 2,
+        "relative_l2": 1.766954377124999e-07,
+        "median_position_relative_l2": 1.713676189989966e-07,
+        "worst_position_relative_l2": 3.008700418520312e-07,
+        "max_abs_difference": 1.52587890625e-05,
+        "reference_rms": 4.614023525079633,
+        "min_cosine": 0.9999999999999566,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.88
+      },
+      {
+        "layer": 13,
+        "pass": 0,
+        "relative_l2": 3.180617573766012e-07,
+        "median_position_relative_l2": 3.020659607401102e-07,
+        "worst_position_relative_l2": 6.29503332913266e-07,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.44794571239454245,
+        "min_cosine": 0.9999999999998024,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.85
+      },
+      {
+        "layer": 13,
+        "pass": 1,
+        "relative_l2": 2.861000754078287e-07,
+        "median_position_relative_l2": 2.7906160069052613e-07,
+        "worst_position_relative_l2": 4.2944179904536536e-07,
+        "max_abs_difference": 2.86102294921875e-06,
+        "reference_rms": 0.5264331486659737,
+        "min_cosine": 0.9999999999999163,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.9
+      },
+      {
+        "layer": 13,
+        "pass": 2,
+        "relative_l2": 2.6471485667139583e-07,
+        "median_position_relative_l2": 2.507565590054405e-07,
+        "worst_position_relative_l2": 4.5657948851237947e-07,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.5830093314569917,
+        "min_cosine": 0.9999999999999062,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.89
+      },
+      {
+        "layer": 17,
+        "pass": 0,
+        "relative_l2": 1.2600869402819283e-07,
+        "median_position_relative_l2": 1.1368107353456642e-07,
+        "worst_position_relative_l2": 3.3054837376730913e-07,
+        "max_abs_difference": 6.103515625e-05,
+        "reference_rms": 4.634535355358622,
+        "min_cosine": 0.9999999999999756,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.79
+      },
+      {
+        "layer": 17,
+        "pass": 1,
+        "relative_l2": 1.371122745377473e-07,
+        "median_position_relative_l2": 1.2780292392242426e-07,
+        "worst_position_relative_l2": 2.983366754839197e-07,
+        "max_abs_difference": 6.103515625e-05,
+        "reference_rms": 4.6195611975947,
+        "min_cosine": 0.9999999999999584,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.86
+      },
+      {
+        "layer": 17,
+        "pass": 2,
+        "relative_l2": 1.930524349023726e-07,
+        "median_position_relative_l2": 1.8218765206768312e-07,
+        "worst_position_relative_l2": 3.2673544956372804e-07,
+        "max_abs_difference": 3.0517578125e-05,
+        "reference_rms": 4.191247924858305,
+        "min_cosine": 0.999999999999951,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.95
+      },
+      {
+        "layer": 18,
+        "pass": 0,
+        "relative_l2": 4.136797900747435e-07,
+        "median_position_relative_l2": 4.0161895475186375e-07,
+        "worst_position_relative_l2": 6.403878011022214e-07,
+        "max_abs_difference": 3.814697265625e-06,
+        "reference_rms": 0.4917860160113803,
+        "min_cosine": 0.9999999999998501,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.82
+      },
+      {
+        "layer": 20,
+        "pass": 0,
+        "relative_l2": 2.5442512821175934e-07,
+        "median_position_relative_l2": 2.452358404682647e-07,
+        "worst_position_relative_l2": 5.09833346420293e-07,
+        "max_abs_difference": 7.62939453125e-06,
+        "reference_rms": 1.2161289247291145,
+        "min_cosine": 0.999999999999913,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.85
+      },
+      {
+        "layer": 23,
+        "pass": 0,
+        "relative_l2": 1.6755006556851892e-07,
+        "median_position_relative_l2": 1.5304912435909526e-07,
+        "worst_position_relative_l2": 3.528814562197686e-07,
+        "max_abs_difference": 3.814697265625e-05,
+        "reference_rms": 3.3213086359046993,
+        "min_cosine": 0.9999999999999584,
+        "top1_agreement": 1.0,
+        "reference_seconds": 0.86
+      }
+    ],
+    "seconds": 646.6,
+    "gpu_memory_peak_gib": null,
+    "thresholds": {
+      "median_position_relative_l2": 0.002,
+      "relative_l2": 0.015,
+      "worst_position_relative_l2": 0.2
+    },
+    "gated": false,
+    "above_thresholds": []
+  },
+  "perplexity": {
+    "short": {
+      "passage": "perplexity_short.txt",
+      "tokens": 64,
+      "from_position": 0,
+      "predicted_tokens": 63,
+      "perplexity": 5.304254016053775,
+      "perplexity_all_positions": 5.304254016053775,
+      "seconds": 212.84,
+      "tokens_per_second": 0.30069295049534805
+    },
+    "long_context": {
+      "passage": "perplexity_long.txt",
+      "tokens": 96,
+      "from_position": 64,
+      "predicted_tokens": 31,
+      "perplexity": 6.112456227398566,
+      "perplexity_all_positions": 7.062514440217555,
+      "seconds": 203.68,
+      "tokens_per_second": 0.47131772820138795
+    },
+    "thresholds": null,
+    "gated": false,
+    "above_thresholds": []
+  },
+  "context_cap": {
+    "tokens": 128,
+    "seconds": 210.84,
+    "tokens_per_second": 0.607089776320424,
+    "next_token_id": 36662,
+    "next_token_logit": 24.405284881591797,
+    "gpu_memory": null,
+    "scratch_budget_gib": 2.5
+  },
+  "tokens_per_second": {
+    "prefill_at_context_cap": 0.607089776320424,
+    "transcript_prefill": 0.30474592470395034,
+    "decode": 0.046585139927308006
+  },
+  "transcript": [
+    {
+      "name": "reasoning",
+      "content": "A farmer has chickens and rabbits in one yard. Together they have 35 heads and 94 legs. How many chickens and how many rabbits are there? Explain how you got the answer.",
+      "reasoning_effort": 0.0,
+      "max_new_tokens": 4,
+      "sampling": {
+        "temperature": 0,
+        "top_p": 1.0,
+        "top_k": null
+      },
+      "seed": null,
+      "prompt_tokens": 55,
+      "new_tokens": 4,
+      "finish": "token limit",
+      "prefill_seconds": 221.4133065389999,
+      "decode_seconds": 61.544138071000134,
+      "prefill_tokens_per_second": 0.24840422131680806,
+      "decode_tokens_per_second": 0.04874550353664979,
+      "text": "<|message_model|><|content_thinking|>The user",
+      "token_ids": [
+        200001,
+        200008,
+        371,
+        150409
+      ]
+    },
+    {
+      "name": "coding",
+      "content": "Write a Python function `merge_intervals(intervals)` that takes a list of [start, end] pairs and returns the list with all overlapping or touching intervals merged, sorted by start. Include a short example of calling it.",
+      "reasoning_effort": 0.0,
+      "max_new_tokens": 4,
+      "sampling": {
+        "temperature": 0,
+        "top_p": 1.0,
+        "top_k": null
+      },
+      "seed": null,
+      "prompt_tokens": 62,
+      "new_tokens": 4,
+      "finish": "token limit",
+      "prefill_seconds": 209.08901097599983,
+      "decode_seconds": 61.03482031500016,
+      "prefill_tokens_per_second": 0.2965244309616857,
+      "decode_tokens_per_second": 0.049152270532083604,
+      "text": "<|message_model|><|content_thinking|>The user",
+      "token_ids": [
+        200001,
+        200008,
+        371,
+        150409
+      ]
+    },
+    {
+      "name": "factual recall",
+      "content": "What is the chemical symbol for tungsten, what is its atomic number, and why does its symbol not match its English name?",
+      "reasoning_effort": 0.0,
+      "max_new_tokens": 4,
+      "sampling": {
+        "temperature": 0,
+        "top_p": 1.0,
+        "top_k": null
+      },
+      "seed": null,
+      "prompt_tokens": 39,
+      "new_tokens": 4,
+      "finish": "token limit",
+      "prefill_seconds": 189.51057773499997,
+      "decode_seconds": 63.021398745999704,
+      "prefill_tokens_per_second": 0.20579326212880433,
+      "decode_tokens_per_second": 0.04760287869983885,
+      "text": "<|message_model|><|content_thinking|>The user",
+      "token_ids": [
+        200001,
+        200008,
+        371,
+        150409
+      ]
+    },
+    {
+      "name": "instruction following",
+      "content": "List exactly five fruits, one per line, in alphabetical order, each in lowercase, with no numbering, no punctuation and no other text.",
+      "reasoning_effort": 0.0,
+      "max_new_tokens": 4,
+      "sampling": {
+        "temperature": 0,
+        "top_p": 1.0,
+        "top_k": null
+      },
+      "seed": null,
+      "prompt_tokens": 46,
+      "new_tokens": 4,
+      "finish": "token limit",
+      "prefill_seconds": 174.72758664000003,
+      "decode_seconds": 61.37569100699966,
+      "prefill_tokens_per_second": 0.26326695677870315,
+      "decode_tokens_per_second": 0.04887928674656977,
+      "text": "<|message_model|><|content_thinking|>The user",
+      "token_ids": [
+        200001,
+        200008,
+        371,
+        150409
+      ]
+    },
+    {
+      "name": "multilingual",
+      "content": "Translate the sentence \"The library opens at nine o'clock, but the reading room is closed on Mondays.\" into French, German, Spanish and Japanese. Label each translation with its language.",
+      "reasoning_effort": 0.0,
+      "max_new_tokens": 4,
+      "sampling": {
+        "temperature": 0,
+        "top_p": 1.0,
+        "top_k": null
+      },
+      "seed": null,
+      "prompt_tokens": 54,
+      "new_tokens": 4,
+      "finish": "token limit",
+      "prefill_seconds": 193.99298068500002,
+      "decode_seconds": 77.90598338200016,
+      "prefill_tokens_per_second": 0.2783605871167245,
+      "decode_tokens_per_second": 0.03850795368681704,
+      "text": "<|message_model|><|content_thinking|>The user",
+      "token_ids": [
+        200001,
+        200008,
+        371,
+        150409
+      ]
+    },
+    {
+      "name": "long reasoning",
+      "content": "Five people, Ana, Ben, Chloe, Dev and Emil, finished a race with no ties. Use these clues to work out the finishing order from first to last.\n1. Ana finished ahead of Ben, but Ana did not win.\n2. Chloe finished immediately behind Dev.\n3. Exactly one person finished between Ana and Emil.\nShow your reasoning, then check your order against every clue. If more than one order fits the clues, give all of them.",
+      "reasoning_effort": null,
+      "max_new_tokens": 4,
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": null
+      },
+      "seed": 0,
+      "prompt_tokens": 120,
+      "new_tokens": 4,
+      "finish": "token limit",
+      "prefill_seconds": 245.08123196199995,
+      "decode_seconds": 61.50727691700013,
+      "prefill_tokens_per_second": 0.48963357593455425,
+      "decode_tokens_per_second": 0.04877471659244963,
+      "text": "<|message_model|><|content_thinking|>The user",
+      "token_ids": [
+        200001,
+        200008,
+        371,
+        150409
+      ]
+    }
+  ]
+}
