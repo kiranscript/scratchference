@@ -2,6 +2,7 @@
 
 import torch
 from tiny import engine_config, prompt
+from tolerances import MODEL_PARITY_MAX_ABS_DIFF
 
 from gpu_run.context_cap import prefill_to_cap
 from scratchference.loading import load_model
@@ -19,6 +20,6 @@ def test_the_text_is_repeated_up_to_the_context_cap_and_the_last_logits_come_out
 
     assert measured["tokens"] == 30
     assert measured["next_token_id"] == int(expected.argmax())
-    assert abs(measured["next_token_logit"] - expected.max().item()) <= 1e-4
+    assert abs(measured["next_token_logit"] - expected.max().item()) <= MODEL_PARITY_MAX_ABS_DIFF
     assert measured["tokens_per_second"] > 0
     assert measured["gpu_memory"] is None

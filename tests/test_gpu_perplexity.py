@@ -4,6 +4,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from tiny import engine_config, prompt
+from tolerances import PERPLEXITY_PARITY_MAX_RELATIVE_DIFF
 
 from gpu_run.perplexity import measure_perplexity
 from scratchference.loading import load_model
@@ -28,7 +29,7 @@ def reference_losses(reference):
 def test_perplexity_matches_the_references(model, reference_losses):
     measured = measure_perplexity(CONFIG, model, prompt()[0].tolist())
 
-    assert measured["perplexity"] == pytest.approx(reference_losses.mean().exp().item(), rel=1e-4)
+    assert measured["perplexity"] == pytest.approx(reference_losses.mean().exp().item(), rel=PERPLEXITY_PARITY_MAX_RELATIVE_DIFF)
     assert (measured["tokens"], measured["predicted_tokens"]) == (12, 11)
 
 
@@ -36,9 +37,9 @@ def test_perplexity_matches_the_references(model, reference_losses):
 def test_perplexity_from_a_position_on_counts_only_the_predictions_made_there(model, reference_losses):
     measured = measure_perplexity(CONFIG, model, prompt()[0].tolist(), from_position=7)
 
-    assert measured["perplexity"] == pytest.approx(reference_losses[7:].mean().exp().item(), rel=1e-4)
+    assert measured["perplexity"] == pytest.approx(reference_losses[7:].mean().exp().item(), rel=PERPLEXITY_PARITY_MAX_RELATIVE_DIFF)
     assert measured["predicted_tokens"] == 4
-    assert measured["perplexity_all_positions"] == pytest.approx(reference_losses.mean().exp().item(), rel=1e-4)
+    assert measured["perplexity_all_positions"] == pytest.approx(reference_losses.mean().exp().item(), rel=PERPLEXITY_PARITY_MAX_RELATIVE_DIFF)
 
 
 def test_a_passage_that_ends_before_the_position_is_an_error(model):

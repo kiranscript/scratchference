@@ -7,7 +7,7 @@ Here on the tiny config, with the experts packed as in the real checkpoint.
 import pytest
 import torch
 from tiny import engine_config, prompt, reference_model, save_checkpoint, save_quantized_checkpoint
-from tolerances import LAYER_PARITY_MAX_ABS_DIFF
+from tolerances import LAYER_PARITY_MAX_ABS_DIFF, TINY_FP16_RELATIVE_L2_RANGE, TINY_WRONG_WEIGHT_MIN_RELATIVE_L2
 
 from gpu_run.layer_parity import Case, measure_layer_parity
 from scratchference.loading import Placement, load_model
@@ -45,10 +45,11 @@ def test_every_case_matches_the_reference_layer_in_fp32(tiny):
 def test_fp16_shows_up_as_drift(tiny):
     results = measure(tiny, Placement(compute_dtype=torch.float16))
 
+    lowest, highest = TINY_FP16_RELATIVE_L2_RANGE
     for result in results:
-        assert 1e-6 < result["relative_l2"] < 1e-2, result
+        assert lowest < result["relative_l2"] < highest, result
         # The typical position, which a few tokens sent to other experts can't move.
-        assert 1e-6 < result["median_position_relative_l2"] <= result["worst_position_relative_l2"], result
+        assert lowest < result["median_position_relative_l2"] <= result["worst_position_relative_l2"], result
 
 
 # A mistake in one layer's weights shows in that layer's cases only: every reference layer gets the engine's own inputs,
@@ -61,7 +62,7 @@ def test_a_wrong_weight_shows_up_in_its_layer_alone(tiny):
     results = measure(tiny, change=swap_two_projections)
 
     for metric in ("relative_l2", "median_position_relative_l2"):
-        wrong = [(result["layer"], result["pass"]) for result in results if result[metric] > 1e-3]
+        wrong = [(result["layer"], result["pass"]) for result in results if result[metric] > TINY_WRONG_WEIGHT_MIN_RELATIVE_L2]
         assert wrong == [(2, 0), (2, 2)], metric
 
 
