@@ -2,6 +2,8 @@
 matmuls run in the compute precision, and where the casts are."""
 
 import math
+from collections.abc import Callable
+from functools import partial
 
 import torch
 import torch.nn.functional as F
@@ -14,6 +16,9 @@ from scratchference.precision import linear, rounded
 
 # The reference fixes this for attention residuals, whatever `rms_norm_eps` says.
 ATTENTION_RESIDUAL_EPS = 1e-6
+
+# Given x [batch, sequence, channels] and `taps`, x preceded by the `taps - 1` tokens before it.
+Preceding = Callable[[Tensor, int], Tensor]
 
 
 def forward_layer(
@@ -66,7 +71,7 @@ def forward_layer(
         inputs = [message_gate(config, weights, name, x, message) for name, x, message in gated]
     inputs = [rounded(rms_norm(x, eps) * weights[f"{norm}.weight"], compute) for x, norm in zip(inputs, norms)]
     attention_output = attention(config, weights, *inputs, positions, is_global, entry)
-    attention_output = rounded(short_conv(attention_output, weights["attn_sconv.weight"], entry, "attn"), compute)
+    attention_output = rounded(short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn")), compute)
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
     block_states = block_states_after(config, layer.index, block_states, hidden_states)
@@ -76,7 +81,8 @@ def forward_layer(
     if messages is not None:
         x = message_gate(config, weights, "mlp", x, messages[..., 3, :])
     x = rounded(rms_norm(x, eps) * weights["mlp_norm.weight"], compute)
-    mlp_output = rounded(short_conv(moe(config, layer, x), weights["mlp_sconv.weight"], entry, "mlp"), compute)
+    mlp_output = short_conv(moe(config, layer, x), weights["mlp_sconv.weight"], preceding(entry, "mlp"))
+    mlp_output = rounded(mlp_output, compute)
     return rounded(residual + mlp_output, compute)
 
 
@@ -123,26 +129,25 @@ def softcap(x: Tensor, cap: float) -> Tensor:
     return torch.tanh(x / cap) * cap
 
 
-def preceded(x: Tensor, taps: int, entry: LayerApplicationCache | None, name: str) -> Tensor:
-    """x [batch, sequence, channels] preceded by the `taps - 1` tokens before it, for a causal convolution.
-
-    They come from the cache `entry`, under the convolution's `name`. Without an entry they are zeros.
+def preceding(entry: LayerApplicationCache | None, name: str) -> Preceding:
+    """What a causal convolution takes its earlier tokens from: the cache `entry`, under the convolution's `name`.
+    Without an entry they are zeros.
     """
     if entry is None:
-        return F.pad(x, (0, 0, taps - 1, 0))
-    return entry.extend_convolution(name, x, taps)
+        return lambda x, taps: F.pad(x, (0, 0, taps - 1, 0))
+    return partial(entry.extend_convolution, name)
 
 
-def short_conv(x: Tensor, weight: Tensor, entry: LayerApplicationCache | None, name: str) -> Tensor:
+def short_conv(x: Tensor, weight: Tensor, preceded: Preceding) -> Tensor:
     """Causal depthwise convolution over tokens, weight [channels, 1, taps]. Adds its input back."""
     channels, _, taps = weight.shape
-    extended = preceded(x, taps, entry, name).transpose(1, 2)
+    extended = preceded(x, taps).transpose(1, 2)
     convolved = F.conv1d(extended, weight, groups=channels).transpose(1, 2)
     return (convolved + x) / math.sqrt(taps + 1)
 
 
 def dynamic_short_conv(
-    x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor, entry: LayerApplicationCache | None, name: str
+    x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor, preceded: Preceding
 ) -> Tensor:
     """Causal depthwise convolution over tokens whose taps change from token to token. Adds its input back.
 
@@ -155,7 +160,7 @@ def dynamic_short_conv(
     dynamic = linear(source, tap_projection).view(batch, length, heads, 1, taps)
     weights = static_taps.T.view(heads, channels // heads, taps) + dynamic
     # windows[..., lag] is the channel's value `lag` tokens back.
-    windows = preceded(x, taps, entry, name).transpose(1, 2).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
+    windows = preceded(x, taps).transpose(1, 2).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
     convolved = (windows.reshape(weights.shape) * weights).sum(-1).reshape_as(x)
     # The reference divides by more here than in the static convolution.
     return (convolved + x) / math.sqrt(2 * taps + 1)
@@ -205,10 +210,11 @@ def attention(
         return linear(x, weights[f"attn.{name}.weight"])
 
     def convolve(name: str, states: Tensor, source: Tensor) -> Tensor:
+        preceded = preceding(entry, name)
         if not is_global:
-            return rounded(short_conv(states, weights[f"attn.{name}.weight"], entry, name), compute)
+            return rounded(short_conv(states, weights[f"attn.{name}.weight"], preceded), compute)
         static_taps, tap_projection = weights[f"attn.{name}.static_w"], weights[f"attn.{name}.weight_proj"]
-        return rounded(dynamic_short_conv(states, static_taps, tap_projection, source, entry, name), compute)
+        return rounded(dynamic_short_conv(states, static_taps, tap_projection, source, preceded), compute)
 
     def split_heads(states: Tensor) -> Tensor:
         return states.view(batch, length, states.shape[-1] // config.head_dim, config.head_dim)
