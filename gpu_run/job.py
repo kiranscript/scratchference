@@ -135,25 +135,25 @@ def exceeded(results: list[dict], thresholds: dict[str, float]) -> list[str]:
     ]
 
 
-def judge(measured: dict, cases: list[dict], thresholds: dict | None, accepted: bool, device: str) -> None:
+def judge(measured: dict, cases: list[dict], thresholds: dict | None, accepted: bool, on_gpu: bool) -> None:
     """Record in `measured` how the layer-parity `cases` stand against the thresholds, and fail if they gate and some
     case is above them. They gate only once the developer has accepted them, and only on the GPUs they were set for.
     """
-    _gate(measured, "layer parity", exceeded(cases, thresholds or {}), thresholds, accepted, device)
+    _gate(measured, "layer parity", exceeded(cases, thresholds or {}), thresholds, accepted, on_gpu)
 
 
-def judge_perplexity(measured: dict, thresholds: dict[str, float] | None, accepted: bool, device: str) -> None:
+def judge_perplexity(measured: dict, thresholds: dict[str, float] | None, accepted: bool, on_gpu: bool) -> None:
     """As `judge`, for the perplexities in `measured`, one per passage, each with the largest it may be."""
     above = [
         f"{passage}: perplexity is {measured[passage]['perplexity']:.4g}, above {limit:g}"
         for passage, limit in (thresholds or {}).items()
         if not measured[passage]["perplexity"] <= limit
     ]
-    _gate(measured, "perplexity", above, thresholds, accepted, device)
+    _gate(measured, "perplexity", above, thresholds, accepted, on_gpu)
 
 
-def _gate(measured: dict, what: str, above: list[str], thresholds, accepted: bool, device: str) -> None:
-    gated = bool(thresholds and accepted and device == "cuda")
+def _gate(measured: dict, what: str, above: list[str], thresholds, accepted: bool, on_gpu: bool) -> None:
+    gated = bool(thresholds and accepted and on_gpu)
     measured |= {"thresholds": thresholds, "gated": gated, "above_thresholds": above}
     if gated and above:
         raise StageFailed(f"{what} is above its accepted thresholds: " + "; ".join(above))
@@ -170,15 +170,24 @@ def judge_scratch(measured: dict, budget: float) -> None:
 
 
 class Job:
-    """The stages of one run. `device` is "cuda" on the T4s, or "cpu" to rehearse the job without GPU quota."""
+    """The stages of one run. `device` is "cuda" on the T4s, or "cpu" to rehearse the job without GPU quota, on less
+    text unless `sizes` says otherwise.
+    """
 
-    def __init__(self, scratch: Path, device: str, results: Path, sizes: Sizes = Sizes()):
+    def __init__(self, scratch: Path, device: str, results: Path, sizes: Sizes | None = None):
         self.device = device
+        self.on_gpu = device == "cuda"
         self.checkpoint_directory = scratch / "checkpoint"
         # The report. The transcript goes beside it, so that it is fetched with it.
         self.results = results
-        self.sizes = sizes
+        self.sizes = sizes or (Sizes() if self.on_gpu else REHEARSAL)
         self.pin = json.loads(CHECKPOINT_PIN.read_text())
+
+    def gpu_memory_gib(self, measure: Callable[[int], int]) -> list[float] | None:
+        """What `measure` gives for each GPU, in GiB. None without GPUs."""
+        if not self.on_gpu:
+            return None
+        return [round(measure(i) / 2**30, 3) for i in range(torch.cuda.device_count())]
 
     def record_speeds(self, report: dict, **speeds: float | None) -> None:
         """Keep speeds in tokens/s, and write the report at once, so that they outlast a stage that never finishes."""
@@ -199,7 +208,7 @@ class Job:
     def placement(self):
         from scratchference.loading import Placement
 
-        if self.device == "cuda":
+        if self.on_gpu:
             return Placement("cuda:0", "cuda:1", split=13, compute_dtype=torch.float16)
         return Placement()
 
@@ -220,7 +229,7 @@ class Job:
     def preflights(self, report: dict) -> None:
         environment = {"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda}
         report["environment"] = environment
-        if self.device == "cuda":
+        if self.on_gpu:
             count = torch.cuda.device_count() if torch.cuda.is_available() else 0
             if count < 2:
                 raise StageFailed(
@@ -233,9 +242,8 @@ class Job:
         environment["free_disk_gb_after_install"] = round(free_gb, 1)
         if free_gb < REQUIRED_FREE_GB:
             raise StageFailed(f"{free_gb:.1f} GB of disk is free after installing, and {REQUIRED_FREE_GB} GB is needed")
-        check_fp8_conversion("cuda:0" if self.device == "cuda" else "cpu")
-        if self.device == "cuda":
-            check_fp8_conversion("cuda:1")
+        for device in dict.fromkeys([self.placement.first_device, self.placement.second_device]):
+            check_fp8_conversion(device)
 
     def download(self, report: dict) -> None:
         from huggingface_hub import get_hf_file_metadata, hf_hub_download, hf_hub_url
@@ -277,7 +285,7 @@ class Job:
             "reference": "FP32 on the CPU",
             "passage_tokens": token_ids.shape[1],
             "load_seconds": round(time.monotonic() - started, 1),
-            "gpu_memory_after_loading_gib": gpu_memory_gib(self.device, torch.cuda.memory_allocated),
+            "gpu_memory_after_loading_gib": self.gpu_memory_gib(torch.cuda.memory_allocated),
         }
         started = time.monotonic()
         measured["cases"] = measure_layer_parity(
@@ -290,10 +298,10 @@ class Job:
             engine_ran=lambda seconds: self.record_speeds(report, prefill_layer_parity=token_ids.shape[1] / seconds),
         )
         measured["seconds"] = round(time.monotonic() - started, 1)
-        measured["gpu_memory_peak_gib"] = gpu_memory_gib(self.device, torch.cuda.max_memory_allocated)
+        measured["gpu_memory_peak_gib"] = self.gpu_memory_gib(torch.cuda.max_memory_allocated)
         tolerances = load_tolerances()
         thresholds = tolerances.REAL_LAYER_PARITY_THRESHOLDS
-        judge(measured, measured["cases"], thresholds, tolerances.REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED, self.device)
+        judge(measured, measured["cases"], thresholds, tolerances.REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED, self.on_gpu)
 
     def perplexity(self, report: dict) -> None:
         from gpu_run.perplexity import measure_perplexity
@@ -311,7 +319,7 @@ class Job:
             print(f"{name}: perplexity {measured[name]['perplexity']:.4g}", flush=True)
         tolerances = load_tolerances()
         thresholds = tolerances.PERPLEXITY_THRESHOLDS
-        judge_perplexity(measured, thresholds, tolerances.PERPLEXITY_THRESHOLDS_ACCEPTED, self.device)
+        judge_perplexity(measured, thresholds, tolerances.PERPLEXITY_THRESHOLDS_ACCEPTED, self.on_gpu)
 
     def context_cap(self, report: dict) -> None:
         from gpu_run.context_cap import prefill_to_cap
@@ -357,12 +365,6 @@ def check_configs_agree(config, reference_config) -> None:
         raise StageFailed(f"the engine's config differs from the checkpoint's (engine, checkpoint): {differing}")
 
 
-def gpu_memory_gib(device: str, measure: Callable[[int], int]) -> list[float] | None:
-    if device != "cuda":
-        return None
-    return [round(measure(i) / 2**30, 3) for i in range(torch.cuda.device_count())]
-
-
 def load_tolerances():
     """`tests/tolerances.py`, where every tolerance and accepted baseline lives."""
     spec = importlib.util.spec_from_file_location("tolerances", TOLERANCES)
@@ -377,8 +379,7 @@ def main() -> None:
     parser.add_argument("--scratch", type=Path, required=True, help="a directory on temporary disk")
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
     arguments = parser.parse_args()
-    sizes = Sizes() if arguments.device == "cuda" else REHEARSAL
-    job = Job(arguments.scratch, arguments.device, arguments.results, sizes)
+    job = Job(arguments.scratch, arguments.device, arguments.results)
     if not run_stages(job.stages(), arguments.results):
         raise SystemExit(1)
 

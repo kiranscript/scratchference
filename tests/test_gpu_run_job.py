@@ -114,7 +114,7 @@ def test_a_measurement_that_is_not_a_number_is_above_every_threshold():
 def test_proposed_thresholds_are_reported_and_do_not_gate():
     measured = {}
 
-    judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=False, device="cuda")
+    judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=False, on_gpu=True)
 
     assert measured["gated"] is False
     assert measured["above_thresholds"] == ["layer 7 pass 2: relative_l2 is 0.003, above 0.002"]
@@ -124,17 +124,17 @@ def test_accepted_thresholds_fail_the_run_that_exceeds_them():
     measured = {}
 
     with pytest.raises(StageFailed, match="layer 7 pass 2"):
-        judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=True, device="cuda")
+        judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=True, on_gpu=True)
 
     assert measured["gated"] is True
-    judge({}, RESULTS, {"relative_l2": 0.004}, accepted=True, device="cuda")
+    judge({}, RESULTS, {"relative_l2": 0.004}, accepted=True, on_gpu=True)
 
 
 # The thresholds are for FP16 on a T4, and say nothing about the FP32 rehearsal.
 def test_the_cpu_rehearsal_is_never_gated():
     measured = {}
 
-    judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=True, device="cpu")
+    judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=True, on_gpu=False)
 
     assert measured["gated"] is False
 
@@ -145,7 +145,7 @@ PERPLEXITIES = {"short": {"perplexity": 12.0}, "long_context": {"perplexity": 8.
 def test_proposed_perplexity_thresholds_are_reported_and_do_not_gate():
     measured = dict(PERPLEXITIES)
 
-    judge_perplexity(measured, {"short": 11.0, "long_context": 9.0}, accepted=False, device="cuda")
+    judge_perplexity(measured, {"short": 11.0, "long_context": 9.0}, accepted=False, on_gpu=True)
 
     assert measured["gated"] is False
     assert measured["above_thresholds"] == ["short: perplexity is 12, above 11"]
@@ -155,17 +155,17 @@ def test_accepted_perplexity_thresholds_fail_the_run_that_exceeds_them():
     thresholds = {"short": 13.0, "long_context": 7.5}
 
     with pytest.raises(StageFailed, match="long_context: perplexity is 8, above 7.5"):
-        judge_perplexity(dict(PERPLEXITIES), thresholds, accepted=True, device="cuda")
+        judge_perplexity(dict(PERPLEXITIES), thresholds, accepted=True, on_gpu=True)
 
-    judge_perplexity(dict(PERPLEXITIES), {"short": 13.0, "long_context": 9.0}, accepted=True, device="cuda")
+    judge_perplexity(dict(PERPLEXITIES), {"short": 13.0, "long_context": 9.0}, accepted=True, on_gpu=True)
 
 
 # Before the first run there is nothing to hold a run to, and the thresholds say nothing about the FP32 rehearsal.
-@pytest.mark.parametrize("thresholds, device", [(None, "cuda"), ({"short": 1.0, "long_context": 1.0}, "cpu")])
-def test_perplexity_is_not_gated_without_thresholds_or_in_the_rehearsal(thresholds, device):
+@pytest.mark.parametrize("thresholds, on_gpu", [(None, True), ({"short": 1.0, "long_context": 1.0}, False)])
+def test_perplexity_is_not_gated_without_thresholds_or_in_the_rehearsal(thresholds, on_gpu):
     measured = dict(PERPLEXITIES)
 
-    judge_perplexity(measured, thresholds, accepted=True, device=device)
+    judge_perplexity(measured, thresholds, accepted=True, on_gpu=on_gpu)
 
     assert measured["gated"] is False
 
