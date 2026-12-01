@@ -11,7 +11,7 @@ This is the first run since the engine began rounding states to FP16 where the r
 | File | What it is |
 |---|---|
 | [report](2026-12-01-full-run-t4.json) | The run's measurements |
-| [transcript](2026-12-01-full-run-transcript.md) | What the model wrote. **Awaiting the developer's sign-off on its coherence.** |
+| [transcript](2026-12-01-full-run-transcript.md) | What the model wrote. The developer signed off its coherence on 2026-12-01. |
 | [CPU rehearsal](2026-12-01-full-run-cpu-rehearsal.json) | The same job on a Kaggle CPU machine, in FP32, on a little text |
 
 ### Perplexity
@@ -86,13 +86,13 @@ The stages took 2.6 h of GPU quota, 116 minutes of it in the transcript, whose l
 
 All six prompts ended by themselves. The reasoning and instruction-following outputs are token for token those of 2026-11-30. The other four start the same and diverge later; the long one, which is sampled, after 47 tokens.
 
-### Proposed thresholds
+### Accepted thresholds
 
-In [tests/tolerances.py](../../tests/tolerances.py). **They don't gate.** To accept them, set `REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = True` and `PERPLEXITY_THRESHOLDS_ACCEPTED = True`. This run stayed within the previous proposals too, which it ran against.
+In [tests/tolerances.py](../../tests/tolerances.py). The developer accepted them on 2026-12-01, so later GPU runs gate on them. This run ran against the previous proposals, which didn't gate, and stayed within those too.
 
 Layer parity, about 3 times the largest value measured:
 
-| Measurement | Largest measured | Proposed | Previously proposed |
+| Measurement | Largest measured | Accepted | Previously proposed |
 |---|---|---|---|
 | `median_position_relative_l2` | 7.3e-4 | 2.5e-3 | 2e-3 |
 | `relative_l2` | 7.1e-3 | 2.2e-2 | 1.5e-2 |
@@ -100,7 +100,7 @@ Layer parity, about 3 times the largest value measured:
 
 Perplexity, about 2% above what was measured:
 
-| Passage | Measured | Proposed | Previously proposed |
+| Passage | Measured | Accepted | Previously proposed |
 |---|---|---|---|
 | `short` | 4.840 | 4.94 | 4.9 |
 | `long_context` | 13.879 | 14.15 | 14.15 |

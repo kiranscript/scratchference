@@ -49,7 +49,8 @@ DECODER_MAX_RELATIVE_DIFF = 1e-6
 # reference's FP32 layers on the CPU. Largest allowed value of each measurement, over every case. The run gates on
 # them only once the developer has accepted them, by setting the flag below. Until then it records and reports.
 #
-# PROPOSED from the GPU run of 2026-12-01, about 3 times the largest value it measured (docs/gpu-runs/):
+# Accepted by the developer on 2026-12-01. Set from that day's GPU run, about 3 times the largest value it measured
+# (docs/gpu-runs/):
 #
 # - median position: measured up to 7.3e-4. Plain FP16 rounding, which a mistake in the wiring would dwarf.
 # - whole tensor: measured up to 7.1e-3, and up to 7.4e-4 in the cases whose worst position stayed within 5e-3.
@@ -61,7 +62,7 @@ REAL_LAYER_PARITY_THRESHOLDS = {
     "relative_l2": 2.2e-2,
     "worst_position_relative_l2": 0.4,
 }
-REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = False
+REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = True
 
 # Scratch memory the GPU run's prefill to the context cap may take on each GPU, beyond the weights and the KV cache,
 # in GiB. `Config.prefill_chunk_size` is chosen to keep within it.
@@ -71,6 +72,7 @@ SCRATCH_BUDGET_GIB = 2.5
 # largest allowed value of each. The run gates on them only once the developer has accepted them, by setting the flag
 # below. Until then it records and reports.
 #
-# PROPOSED from the GPU run of 2026-12-01, about 2% above what it measured, 4.840 and 13.879 (docs/gpu-runs/).
+# Accepted by the developer on 2026-12-01. Set from that day's GPU run, about 2% above what it measured, 4.840 and
+# 13.879 (docs/gpu-runs/).
 PERPLEXITY_THRESHOLDS = {"short": 4.94, "long_context": 14.15}
-PERPLEXITY_THRESHOLDS_ACCEPTED = False
+PERPLEXITY_THRESHOLDS_ACCEPTED = True
