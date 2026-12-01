@@ -11,6 +11,7 @@ from torch import Tensor
 
 from scratchference.cache import Cache, LayerApplicationCache, check_limits
 from scratchference.config import Config
+from scratchference.interventions import Interventions
 from scratchference.loading import PhysicalLayer
 from scratchference.precision import linear, rounded
 
@@ -30,6 +31,11 @@ def forward_layer(
     pass_index: int = 0,
     messages: Tensor | None = None,
     cache: Cache | None = None,
+    interventions: Interventions | None = None,
+    shared_kv: tuple[Tensor, Tensor] | None = None,
+    record_kv: Callable[[Tensor, Tensor], None] | None = None,
+    shared_chosen: Tensor | None = None,
+    record_chosen: Callable[[Tensor], None] | None = None,
 ) -> Tensor:
     """Apply a physical layer once.
 
@@ -59,18 +65,26 @@ def forward_layer(
     # A global layer has separate query, key and value inputs, each with its own norm. A local layer shares one.
     is_global = layer.index in config.global_layers
     norms = ("q_input_norm", "k_input_norm", "v_input_norm") if is_global else ("attn_norm",)
+    attn_blocks = (
+        block_states if interventions is None else interventions.visible_block_states(config, layer.index, block_states)
+    )
     if layer.attn_query is None:
         inputs = [hidden_states] * len(norms)
     else:
         queries = layer.attn_query.view(len(norms), -1)
-        inputs = [attention_residual(query, block_states, hidden_states) for query in queries]
+        inputs = [attention_residual(query, attn_blocks, hidden_states) for query in queries]
     if not is_global:
         inputs, norms = inputs * 3, norms * 3
     if messages is not None:
+        bypass = frozenset() if interventions is None else interventions.bypass_message_gates
         gated = zip(("attn", "k", "v"), inputs, messages.unbind(-2))
-        inputs = [message_gate(config, weights, name, x, message) for name, x, message in gated]
+        inputs = [
+            x if name in bypass else message_gate(config, weights, name, x, message) for name, x, message in gated
+        ]
     inputs = [rounded(rms_norm(x, eps) * weights[f"{norm}.weight"], compute) for x, norm in zip(inputs, norms)]
-    attention_output = attention(config, layer, *inputs, positions, is_global, entry)
+    attention_output = attention(
+        config, layer, *inputs, positions, is_global, entry, shared_kv=shared_kv, record_kv=record_kv
+    )
     attention_output = short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn"))
     attention_output = rounded(attention_output, compute)
 
@@ -78,11 +92,19 @@ def forward_layer(
     block_states = block_states_after(config, layer.index, block_states, hidden_states)
     residual = attention_output if opens_block(config, layer.index) else hidden_states + attention_output
 
-    x = attention_residual(layer.mlp_query, block_states, residual)
-    if messages is not None:
+    mlp_blocks = (
+        block_states if interventions is None else interventions.visible_block_states(config, layer.index, block_states)
+    )
+    x = attention_residual(layer.mlp_query, mlp_blocks, residual)
+    if messages is not None and (interventions is None or "mlp" not in interventions.bypass_message_gates):
         x = message_gate(config, weights, "mlp", x, messages[..., 3, :])
     x = rounded(rms_norm(x, eps) * weights["mlp_norm.weight"], compute)
-    mlp_output = short_conv(moe(config, layer, x), weights["mlp_sconv.weight"], preceding(entry, "mlp"))
+    top_k = None if interventions is None else interventions.top_k_for(config, layer.index, pass_index)
+    mlp_output = short_conv(
+        moe(config, layer, x, top_k=top_k, shared_chosen=shared_chosen, record_chosen=record_chosen),
+        weights["mlp_sconv.weight"],
+        preceding(entry, "mlp"),
+    )
     mlp_output = rounded(mlp_output, compute)
     return rounded(residual + mlp_output, compute)
 
@@ -196,6 +218,8 @@ def attention(
     positions: Tensor,
     is_global: bool,
     entry: LayerApplicationCache | None = None,
+    shared_kv: tuple[Tensor, Tensor] | None = None,
+    record_kv: Callable[[Tensor, Tensor], None] | None = None,
 ) -> Tensor:
     """Causal attention with relative-position logits, an attention sink and a gated output.
 
@@ -225,14 +249,19 @@ def attention(
     if is_global:
         q = log_scale(config, q, positions)
     q = q.transpose(1, 2)
-    k = split_heads(convolve("k_sconv", project("wk_dv", key_input), key_input))
-    k = l2_clip(k, config.qk_l2_clip_threshold).transpose(1, 2)
-    v = split_heads(convolve("v_sconv", project("wv_dv", value_input), value_input))
-    v = rms_norm(v, config.rms_norm_eps).transpose(1, 2)
-    # Rounded before they are cached, as that is the precision attention multiplies them in.
-    k, v = k.to(compute), v.to(compute)
-    if entry is not None:
-        k, v = entry.extend_keys_values(k, v)
+    if shared_kv is not None:
+        k, v = shared_kv
+    else:
+        k = split_heads(convolve("k_sconv", project("wk_dv", key_input), key_input))
+        k = l2_clip(k, config.qk_l2_clip_threshold).transpose(1, 2)
+        v = split_heads(convolve("v_sconv", project("wv_dv", value_input), value_input))
+        v = rms_norm(v, config.rms_norm_eps).transpose(1, 2)
+        # Rounded before they are cached, as that is the precision attention multiplies them in.
+        k, v = k.to(compute), v.to(compute)
+        if entry is not None:
+            k, v = entry.extend_keys_values(k, v)
+        if record_kv is not None:
+            record_kv(k, v)
     keys = k.shape[2]
 
     # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
@@ -298,12 +327,27 @@ def relative_logits(profile_bank: Tensor, states: Tensor, distance: Tensor) -> T
     return profile.gather(-1, index).masked_fill((distance < 0) | (distance >= extent), 0.0)
 
 
-def moe(config: Config, layer: PhysicalLayer, x: Tensor) -> Tensor:
+def moe(
+    config: Config,
+    layer: PhysicalLayer,
+    x: Tensor,
+    top_k: int | None = None,
+    shared_chosen: Tensor | None = None,
+    record_chosen: Callable[[Tensor], None] | None = None,
+) -> Tensor:
     """Each token goes to its top experts. Their outputs are mixed by the router scores."""
     tokens = x.reshape(-1, x.shape[-1])
     scores = torch.sigmoid(linear(tokens, layer.weights["mlp.gate.weight"]))
-    # The bias only influences which experts are chosen, not how they are weighted.
-    chosen = (scores + layer.weights["mlp.gate.bias"]).topk(config.num_experts_per_tok, dim=-1).indices
+    if shared_chosen is not None:
+        chosen = shared_chosen
+    else:
+        k = config.num_experts_per_tok if top_k is None else top_k
+        if k > scores.shape[-1]:
+            raise ValueError(f"top_k ({k}) exceeds the {scores.shape[-1]} experts in layer {layer.index}")
+        # The bias only influences which experts are chosen, not how they are weighted.
+        chosen = (scores + layer.weights["mlp.gate.bias"]).topk(k, dim=-1).indices
+    if record_chosen is not None:
+        record_chosen(chosen)
     mix = scores.gather(1, chosen)
     mix = mix / (mix.sum(-1, keepdim=True) + 1e-20) * config.route_scale
 
