@@ -19,18 +19,17 @@ LOW_PRECISION_MODEL_MAX_ABS_DIFF = 1.5
 
 # Layer parity on the tiny config with the engine and the reference both in FP16, or both in BF16: max absolute
 # difference of a layer application that rounds where the reference rounds, far below the rounding of either precision
-# (about 5e-4 in FP16 near 1).
+# (about 5e-4 in FP16 near 1). The unembedding of the same final states is held to it too.
 SAME_PRECISION_MAX_ABS_DIFF = 1e-5
-# How many layer applications may be further off than that. The two add up in FP32 in different orders, and a value
-# within that noise of halfway between two FP16 numbers then rounds the other way (1 of the 16 measured in FP16). A
-# cast the engine lacks puts most of them off.
-SAME_PRECISION_MAX_TIE_BREAKS = 2
-# The whole model on the tiny config with both in the same precision, the engine's unembedding in FP32: max absolute
-# logit difference. Measured: 0.0035 in FP16, from one such tie-break, and none in BF16, where a final norm left
-# unrounded moves it by 0.005. Decoding through the cache adds its matmuls up in other pieces: 0.0035 in FP16 and
-# 0.013 in BF16.
-SAME_PRECISION_MODEL_MAX_ABS_DIFF = {torch.float16: 0.05, torch.bfloat16: 1e-3}
-DECODE_SAME_PRECISION_MAX_ABS_DIFF = 0.05
+# How many of the 16 layer applications may be further off than that. The engine and the reference add up in FP32 in
+# different orders, and a value within that noise of halfway between two of the lower precision's numbers then rounds
+# the other way. Measured over 20 sets of random weights: up to 4 in FP16 and 1 in BF16. A cast the engine lacks puts 7
+# or more off.
+SAME_PRECISION_MAX_TIE_BREAKS = 5
+# The whole model on the tiny config, in one go or decoded through the cache, with the engine and the reference in the
+# same precision: max absolute logit difference. Measured over 20 sets of random weights: up to 0.065, from such
+# tie-breaks. An embedding left unrounded moves the logits by 0.8.
+SAME_PRECISION_MODEL_MAX_ABS_DIFF = 0.2
 
 # The GPU run's perplexity measurement on the tiny config against the reference's, FP32: max relative difference.
 PERPLEXITY_PARITY_MAX_RELATIVE_DIFF = 1e-4

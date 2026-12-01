@@ -4,7 +4,6 @@ import pytest
 import torch
 from tiny import engine_config, prompt, run_reference
 from tolerances import (
-    DECODE_SAME_PRECISION_MAX_ABS_DIFF,
     LOW_PRECISION_MODEL_MAX_ABS_DIFF,
     MODEL_PARITY_MAX_ABS_DIFF,
     SAME_PRECISION_MAX_ABS_DIFF,
@@ -16,7 +15,7 @@ from transformers import Inkling2LoopForCausalLM
 from scratchference.cache import Cache
 from scratchference.layer import forward_layer
 from scratchference.loading import Placement, load_layer, load_model
-from scratchference.model import NonFiniteLogitsError, forward_model, prefill
+from scratchference.model import NonFiniteLogitsError, forward_model, prefill, unembed
 
 
 @pytest.fixture(scope="module")
@@ -164,7 +163,25 @@ def logits_from_the_references_states(reference):
         return reference.logit_softcap(states.float() @ reference.lm_head.weight.float().T)
 
 
-# The same, over the whole model: the embedding's norm and the final one are rounded too.
+# The final norm's output is rounded too, though the unembedding that takes it runs in FP32.
+def test_the_unembedding_rounds_the_final_norms_output_as_the_reference_does(
+    reference_in_low_precision, stored_precision_checkpoint
+):
+    dtype, reference = reference_in_low_precision
+    config = engine_config()
+    model = load_model(stored_precision_checkpoint, config, Placement(compute_dtype=dtype))
+    # In FP32, as the final attention residual leaves them.
+    states = torch.randn(1, 5, config.hidden_size, generator=torch.Generator().manual_seed(3))
+    with torch.no_grad():
+        normed = reference.model.norm(states).to(dtype)
+        expected = reference.logit_softcap(normed.float() @ reference.lm_head.weight.float().T)
+
+    logits = unembed(config, model, states)
+
+    assert (logits - expected).abs().max().item() <= SAME_PRECISION_MAX_ABS_DIFF
+
+
+# The same, over the whole model, the embedding's norm included.
 def test_the_model_matches_the_references_states_in_the_same_precision(
     reference_in_low_precision, stored_precision_checkpoint
 ):
@@ -175,7 +192,7 @@ def test_the_model_matches_the_references_states_in_the_same_precision(
     logits = forward_model(config, model, prompt())
 
     expected = logits_from_the_references_states(reference)
-    assert (logits - expected).abs().max().item() <= SAME_PRECISION_MODEL_MAX_ABS_DIFF[dtype]
+    assert (logits - expected).abs().max().item() <= SAME_PRECISION_MODEL_MAX_ABS_DIFF
 
 
 def test_decoding_in_a_lower_precision_matches_the_references_states(
@@ -191,4 +208,4 @@ def test_decoding_in_a_lower_precision_matches_the_references_states(
 
     logits = torch.cat([first, *rest], dim=1)
     expected = logits_from_the_references_states(reference)[:, 6:]
-    assert (logits - expected).abs().max().item() <= DECODE_SAME_PRECISION_MAX_ABS_DIFF
+    assert (logits - expected).abs().max().item() <= SAME_PRECISION_MODEL_MAX_ABS_DIFF
