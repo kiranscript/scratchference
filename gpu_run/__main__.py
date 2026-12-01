@@ -27,7 +27,7 @@ def summary(report: dict) -> str:
         else:
             above = len(parity["above_thresholds"])
             lines.append(f"not gated: no accepted thresholds apply ({above} measurements above the proposed ones)")
-    return "\n".join(lines + full_model_summary(report))
+    return "\n".join(lines + full_model_summary(report) + study_summary(report))
 
 
 def full_model_summary(report: dict) -> list[str]:
@@ -67,7 +67,42 @@ def full_model_summary(report: dict) -> list[str]:
     return lines
 
 
-def main() -> None:
+def study_summary(report: dict) -> list[str]:
+    """What a Spec #25 study measured, or its name if it stopped before baseline."""
+    if "study" not in report:
+        return []
+    study = report["study"]
+    if isinstance(study, str):
+        return ["", f"study: {study}"]
+    lines = ["", f"study: {study.get('name')} (summary.md beside the report)"]
+    baseline = study.get("baseline", {})
+    if baseline:
+        lines.append("baseline perplexity:")
+        for name, measured in baseline.items():
+            lines.append(
+                f"  {name}: {measured['perplexity']:.5g} over {measured['predicted_tokens']} "
+                f"predictions from position {measured['from_position']}"
+            )
+    conditions = study.get("conditions", {})
+    if conditions:
+        tier_b_name = study.get("tier_b_passage", "perplexity_long")
+        ranked = sorted(
+            conditions.items(),
+            key=lambda item: (item[1]["tier_a_aggregate"]["token_weighted"]["mean_kld"], item[0]),
+        )
+        lines.append("conditions (ranked by Tier A mean KLD):")
+        for name, entry in ranked:
+            tw = entry["tier_a_aggregate"]["token_weighted"]
+            tb = entry.get("passages", {}).get(tier_b_name)
+            tier_b_str = f", Tier B KLD={tb['kld']['mean']:.4g}" if tb is not None else ""
+            lines.append(
+                f"  {name} [{entry['track']}]: Tier A KLD={tw['mean_kld']:.4g}, "
+                f"top1={tw['top1_agreement']:.3f}, ppl_delta={tw['perplexity_delta']:+.3g}{tier_b_str}"
+            )
+    return lines
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     defaults = Options(root=Path(__file__).resolve().parent.parent)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -76,8 +111,21 @@ def main() -> None:
     parser.add_argument(
         "--timeout-hours", type=float, default=defaults.timeout_hours, help="Kaggle stops the job after this long"
     )
-    arguments = parser.parse_args()
-    options = Options(defaults.root, "cpu" if arguments.cpu else "cuda", arguments.timeout_hours)
+    parser.add_argument(
+        "--study",
+        choices=["loop", "moe", "all"],
+        default=None,
+        help="run the Spec #25 ablation & routing study (loop, moe, or all) instead of the default validation job",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    root = Path(__file__).resolve().parent.parent
+    arguments = parse_args(argv)
+    options = Options(
+        root, "cpu" if arguments.cpu else "cuda", arguments.timeout_hours, study=arguments.study
+    )
     try:
         report = start_gpu_run(options)
     except GPURunError as error:

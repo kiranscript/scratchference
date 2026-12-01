@@ -32,6 +32,8 @@ CHECKPOINT_PIN = ROOT / "tests" / "fixtures" / "experts" / "manifest.json"
 TOLERANCES = ROOT / "tests" / "tolerances.py"
 # After installing, the checkpoint still has to fit.
 REQUIRED_FREE_GB = 22
+# Studies also cache ~8.3 GB of FP32 baseline log-probs on temporary disk.
+STUDY_REQUIRED_FREE_GB = 32
 
 # (physical layer, pass). Local layers 0 and 1 and global layer 5 run before the loop, local layer 18 after it. In the
 # loop, local layers 6 (opens a block), 7 (adds its input) and 13 and global layers 11 and 17 are checked on every pass:
@@ -59,6 +61,7 @@ class Sizes:
 
 # The CPU rehearsal runs every stage on a little text: in FP32 on a CPU, the whole of it would take days.
 REHEARSAL = Sizes(short_passage=64, long_passage=96, long_context_from=64, context=128, max_new_tokens=4)
+STUDY_REHEARSAL = Sizes(short_passage=6, long_passage=10, long_context_from=5)
 
 
 class StageFailed(Exception):
@@ -174,14 +177,28 @@ class Job:
     text unless `sizes` says otherwise.
     """
 
-    def __init__(self, scratch: Path, device: str, results: Path, sizes: Sizes | None = None):
+    def __init__(
+        self,
+        scratch: Path,
+        device: str,
+        results: Path,
+        sizes: Sizes | None = None,
+        study: str | None = None,
+    ):
+        if study not in (None, "loop", "moe", "all"):
+            raise ValueError(f"study must be None, 'loop', 'moe' or 'all', not {study!r}")
+        self.scratch = scratch
         self.device = device
         self.on_gpu = device == "cuda"
+        self.study = study
         self.checkpoint_directory = scratch / "checkpoint"
-        # The report. The transcript goes beside it, so that it is fetched with it.
+        # The report. The transcript (or study summary) goes beside it, so that it is fetched with it.
         self.results = results
-        self.sizes = sizes or (Sizes() if self.on_gpu else REHEARSAL)
+        default_sizes = Sizes() if self.on_gpu else (STUDY_REHEARSAL if self.study is not None else REHEARSAL)
+        self.sizes = sizes or default_sizes
         self.pin = json.loads(CHECKPOINT_PIN.read_text())
+        self._study_tokens: dict[str, list[int]] = {}
+        self._study_baselines: dict[str, object] = {}
 
     def gpu_memory_gib(self, measure: Callable[[int], int]) -> list[float] | None:
         """What `measure` gives for each GPU, in GiB. None without GPUs."""
@@ -195,6 +212,14 @@ class Job:
         write_report(report, self.results)
 
     def stages(self) -> list[Stage]:
+        if self.study is not None:
+            return [
+                ("preflights", self.preflights),
+                ("download", self.download),
+                ("baseline & telemetry", self.study_baseline),
+                ("ablation sweep", self.study_ablations),
+                ("summary", self.study_summary),
+            ]
         return [
             ("preflights", self.preflights),
             ("download", self.download),
@@ -240,8 +265,9 @@ class Job:
             environment["gpus"] = [torch.cuda.get_device_name(i) for i in range(count)]
         free_gb = shutil.disk_usage(self.checkpoint_directory.parent).free / 1e9
         environment["free_disk_gb_after_install"] = round(free_gb, 1)
-        if free_gb < REQUIRED_FREE_GB:
-            raise StageFailed(f"{free_gb:.1f} GB of disk is free after installing, and {REQUIRED_FREE_GB} GB is needed")
+        required_gb = STUDY_REQUIRED_FREE_GB if self.study is not None else REQUIRED_FREE_GB
+        if free_gb < required_gb:
+            raise StageFailed(f"{free_gb:.1f} GB of disk is free after installing, and {required_gb} GB is needed")
         for device in dict.fromkeys([self.placement.first_device, self.placement.second_device]):
             check_fp8_conversion(device)
 
@@ -350,6 +376,466 @@ class Job:
 
         write_transcript(config, model, self.chat, prompts, path, record=finished)
 
+    def study_baseline(self, report: dict) -> None:
+        from gpu_run.ablations import TIER_A_PASSAGES, TIER_B_PASSAGE, measure_baseline
+
+        started = time.monotonic()
+        config, model = self.engine
+        load_seconds = round(time.monotonic() - started, 1)
+
+        study_report = report["study"] = {
+            "name": self.study,
+            "device": self.device,
+            "compute_dtype": str(self.placement.compute_dtype),
+            "load_seconds": load_seconds,
+            "gpu_memory_after_loading_gib": self.gpu_memory_gib(torch.cuda.memory_allocated),
+            "sizes": dataclasses.asdict(self.sizes),
+            "tier_a_passages": list(TIER_A_PASSAGES),
+            "tier_b_passage": TIER_B_PASSAGE,
+            "baseline": {},
+            "telemetry": {},
+            "conditions": {},
+        }
+        self._study_tokens = {}
+        self._study_baselines = {}
+
+        passages = [
+            *[(name, self.sizes.short_passage, 0) for name in TIER_A_PASSAGES],
+            (TIER_B_PASSAGE, self.sizes.long_passage, self.sizes.long_context_from),
+        ]
+        log_probs_dir = self.scratch / "baseline_log_probs"
+        for name, limit, from_position in passages:
+            token_ids = self.chat.encode((PASSAGES / f"{name}.txt").read_text(encoding="utf-8"))[:limit]
+            self._study_tokens[name] = token_ids
+            baseline = measure_baseline(
+                config,
+                model,
+                token_ids,
+                log_probs_dir / f"{name}.f32",
+                passage=f"{name}.txt",
+                from_position=from_position,
+                collect_telemetry=True,
+            )
+            self._study_baselines[name] = baseline
+            study_report["baseline"][name] = baseline.summary()
+            if baseline.telemetry is not None:
+                study_report["telemetry"][name] = baseline.telemetry
+            write_report(report, self.results)
+            print(
+                f"baseline {name}: ppl={baseline.perplexity:.4g}, "
+                f"{baseline.tokens} tokens in {baseline.seconds} s",
+                flush=True,
+            )
+
+    def study_ablations(self, report: dict) -> None:
+        from gpu_run.ablations import (
+            TIER_A_PASSAGES,
+            TIER_B_PASSAGE,
+            aggregate_tier_a,
+            conditions_for_study,
+            evaluate_intervention,
+        )
+
+        study_report = report.get("study")
+        if not isinstance(study_report, dict) or not self._study_baselines:
+            raise StageFailed("baseline & telemetry stage must complete before ablation sweep")
+
+        config, model = self.engine
+        for cond in conditions_for_study(self.study):
+            cond_started = time.monotonic()
+            tier_a_results = {
+                passage: evaluate_intervention(
+                    config, model, self._study_tokens[passage], self._study_baselines[passage], cond.interventions
+                )
+                for passage in TIER_A_PASSAGES
+            }
+            passages_out = dict(tier_a_results)
+            if cond.tier_b:
+                passages_out[TIER_B_PASSAGE] = evaluate_intervention(
+                    config,
+                    model,
+                    self._study_tokens[TIER_B_PASSAGE],
+                    self._study_baselines[TIER_B_PASSAGE],
+                    cond.interventions,
+                )
+            tier_a_agg = aggregate_tier_a(tier_a_results)
+            study_report["conditions"][cond.name] = {
+                "name": cond.name,
+                "track": cond.track,
+                "category": cond.category,
+                "tier_b": cond.tier_b,
+                "savings_note": cond.savings_note,
+                "interventions": _serialize_interventions(cond.interventions),
+                "passages": passages_out,
+                "tier_a_aggregate": tier_a_agg,
+                "seconds": round(time.monotonic() - cond_started, 2),
+            }
+            write_report(report, self.results)
+            tw = tier_a_agg["token_weighted"]
+            print(
+                f"{cond.name} ({cond.track}): Tier A KLD={tw['mean_kld']:.4g}, "
+                f"top1={tw['top1_agreement']:.3f}, ppl_delta={tw['perplexity_delta']:+.3g}",
+                flush=True,
+            )
+
+    def study_summary(self, report: dict) -> None:
+        if not isinstance(report.get("study"), dict):
+            raise StageFailed("baseline & telemetry stage must complete before summary")
+        summary_path = self.results.parent / "summary.md"
+        summary_path.write_text(render_study_summary(report), encoding="utf-8")
+        shutil.rmtree(self.scratch / "baseline_log_probs", ignore_errors=True)
+        print(f"wrote {summary_path.name} and cleaned up baseline scratch", flush=True)
+
+
+def _md_table(headers: list[str], rows: list[list[str]]) -> list[str]:
+    lines = ["| " + " | ".join(headers) + " |", "|" + "|".join(["---"] * len(headers)) + "|"]
+    lines.extend("| " + " | ".join(row) + " |" for row in rows)
+    return lines
+
+
+def _ranked_conditions(study: dict) -> list[tuple[str, dict]]:
+    return sorted(
+        study.get("conditions", {}).items(),
+        key=lambda item: (item[1]["tier_a_aggregate"]["token_weighted"]["mean_kld"], item[0]),
+    )
+
+
+def _render_baseline_section(study: dict) -> list[str]:
+    baseline = study.get("baseline", {})
+    if not baseline:
+        return []
+    tier_a = study.get("tier_a_passages", [])
+    tier_b = study.get("tier_b_passage")
+    ordered = [(p, "Tier A") for p in tier_a if p in baseline]
+    if tier_b and tier_b in baseline:
+        ordered.append((tier_b, "Tier B"))
+    for p in baseline:
+        if p not in tier_a and p != tier_b:
+            ordered.append((p, "Other"))
+    rows = []
+    for name, tier in ordered:
+        b = baseline[name]
+        rows.append(
+            [
+                f"`{name}`",
+                tier,
+                str(b["tokens"]),
+                str(b["from_position"]),
+                str(b["predicted_tokens"]),
+                f"{b['perplexity']:.4g}",
+                f"{b['perplexity_all_positions']:.4g}",
+                f"{b['seconds']:.2f}",
+                f"{b['tokens_per_second']:.3g}",
+            ]
+        )
+    return [
+        "## Baseline Perplexity",
+        "",
+        *_md_table(
+            ["Passage", "Tier", "Tokens", "From Pos", "Predicted", "Perplexity", "All-Pos PPL", "Seconds", "Tok/s"],
+            rows,
+        ),
+        "",
+    ]
+
+
+def _render_ranking_section(study: dict, ranked: list[tuple[str, dict]]) -> list[str]:
+    if not ranked:
+        return []
+    tier_a = study.get("tier_a_passages", [])
+    tier_b = study.get("tier_b_passage", "perplexity_long")
+    rows = []
+    for rank, (name, entry) in enumerate(ranked, start=1):
+        passages = entry["passages"]
+        tw = entry["tier_a_aggregate"]["token_weighted"]
+        tier_a_entries = [passages[p] for p in tier_a if p in passages]
+        p99 = max(r["kld"]["p99"] for r in tier_a_entries)
+        total_pred = sum(r["predicted_tokens"] for r in tier_a_entries)
+        ci_low = sum(r["ci_95"]["mean_kld"]["low"] * r["predicted_tokens"] for r in tier_a_entries) / total_pred
+        ci_high = sum(r["ci_95"]["mean_kld"]["high"] * r["predicted_tokens"] for r in tier_a_entries) / total_pred
+
+        tb = passages.get(tier_b)
+        tb_kld = f"{tb['kld']['mean']:.4g}" if tb is not None else "—"
+        tb_top1 = f"{tb['top1_agreement']:.3f}" if tb is not None else "—"
+        tb_ppl = f"{tb['perplexity_delta']:+.3g} ({tb['perplexity_delta_pct']:+.2f}%)" if tb is not None else "—"
+
+        rows.append(
+            [
+                str(rank),
+                f"`{name}`",
+                entry["track"],
+                entry["category"],
+                entry["savings_note"],
+                f"{tw['mean_kld']:.4g}",
+                f"{p99:.4g}",
+                f"[{ci_low:.4g}, {ci_high:.4g}]",
+                f"{tw['top1_agreement']:.3f}",
+                f"{tw['perplexity_delta']:+.3g} ({tw['perplexity_delta_pct']:+.2f}%)",
+                tb_kld,
+                tb_top1,
+                tb_ppl,
+            ]
+        )
+    long_from = study.get("sizes", {}).get("long_context_from", Config.log_scaling_n_floor)
+    headers = [
+        "Rank",
+        "Condition",
+        "Track",
+        "Category",
+        "Savings",
+        "Tier A KLD (mean)",
+        "Tier A KLD (p99)",
+        "Tier A KLD (95% CI)",
+        "Tier A Top-1",
+        "Tier A PPL Delta",
+        "Tier B KLD",
+        "Tier B Top-1",
+        "Tier B PPL Delta",
+    ]
+    note = (
+        f"_Tier A metrics are predicted-token-weighted across {len(tier_a)} Tier A passages "
+        f"(p99 is the worst per-passage p99; 95% CI is the token-weighted paired block-bootstrap envelope). "
+        f"Tier B evaluates `{tier_b}` from position {long_from:,} (positions >= 8,192 on full GPU runs)._"
+    )
+    return ["## Condition Ranking (Tier A & Tier B)", "", *_md_table(headers, rows), "", note, ""]
+
+
+def _render_domain_section(study: dict, ranked: list[tuple[str, dict]]) -> list[str]:
+    tier_a = study.get("tier_a_passages", [])
+    if not ranked or not tier_a:
+        return []
+    rows = []
+    for name, entry in ranked:
+        passages = entry["passages"]
+        cells = [f"`{name}`"]
+        for passage in tier_a:
+            r = passages.get(passage)
+            if r is None:
+                cells.append("—")
+            else:
+                cells.append(f"{r['kld']['mean']:.4g} / {r['top1_agreement']:.3f} / {r['perplexity_delta']:+.3g}")
+        rows.append(cells)
+    return [
+        "## Per-Domain Tier A Breakdown",
+        "",
+        "_Each cell shows `mean KLD / Top-1 agreement / PPL delta`._",
+        "",
+        *_md_table(["Condition", *tier_a], rows),
+        "",
+    ]
+
+
+def _render_telemetry_section(telemetry: dict[str, dict]) -> list[str]:
+    if not telemetry:
+        return []
+    lines = ["## Diagnostic Telemetry Summary (Baseline)", ""]
+
+    # 1. Cross-pass MoE routing overlap & union size per passage
+    routing_rows = []
+    for passage, telem in telemetry.items():
+        overall = telem.get("moe_routing", {}).get("overall", {})
+        pw = overall.get("pairwise", {})
+        mo = overall.get("mass_overlap", {})
+        us = overall.get("union_size", {})
+        if not pw:
+            continue
+        jaccard = " / ".join(f"{pw[p]['jaccard']['mean']:.3f}" for p in ("0_1", "1_2", "0_2") if p in pw)
+        recall = " / ".join(f"{pw[p]['recall']['mean']:.3f}" for p in ("0_1", "1_2", "0_2") if p in pw)
+        mass = " / ".join(
+            f"{mo[k]['mean']:.3f}" for k in ("p1_by_p0", "p2_by_p0", "p2_by_p1") if k in mo
+        )
+        union_str = f"{us.get('mean', 0.0):.2f} / {us.get('p50', 0.0):.1f} / {us.get('p95', 0.0):.1f}"
+        routing_rows.append([f"`{passage}`", str(telem.get("tokens", 0)), jaccard, recall, mass, union_str])
+    if routing_rows:
+        lines += [
+            "### Cross-Pass MoE Routing Overlap & Union Size",
+            "",
+            *_md_table(
+                [
+                    "Passage",
+                    "Tokens",
+                    "Jaccard (0-1 / 1-2 / 0-2)",
+                    "Recall (0-1 / 1-2 / 0-2)",
+                    "Mass Overlap (p1<-p0 / p2<-p0 / p2<-p1)",
+                    "Union Size (mean / p50 / p95)",
+                ],
+                routing_rows,
+            ),
+            "",
+        ]
+
+    # 2. Message-gate activations (token-weighted across baseline passages)
+    gate_accum: dict[tuple[str, str], dict[str, float]] = {}
+    for telem in telemetry.values():
+        weight = max(float(telem.get("tokens", 0)), 1.0)
+        for pass_id, channels in telem.get("message_gates", {}).get("by_channel", {}).items():
+            for channel, stats in channels.items():
+                acc = gate_accum.setdefault(
+                    (pass_id, channel),
+                    {"w": 0.0, "f_abs": 0.0, "f_p95": 0.0, "g_abs": 0.0, "g_p95": 0.0, "cos": 0.0, "ratio": 0.0},
+                )
+                acc["w"] += weight
+                acc["f_abs"] += stats["forget"]["mean_abs"] * weight
+                acc["f_p95"] += stats["forget"]["p95_abs"] * weight
+                acc["g_abs"] += stats["gain"]["mean_abs"] * weight
+                acc["g_p95"] += stats["gain"]["p95_abs"] * weight
+                acc["cos"] += stats["x_message_cosine"]["mean"] * weight
+                acc["ratio"] += stats["relative_update_ratio"]["mean"] * weight
+    if gate_accum:
+        gate_rows = []
+        for (pass_id, channel), acc in sorted(gate_accum.items(), key=lambda item: (int(item[0][0]), item[0][1])):
+            w = acc["w"]
+            gate_rows.append(
+                [
+                    f"pass {int(pass_id) + 1}",
+                    f"`{channel}`",
+                    f"{acc['f_abs'] / w:.4f}",
+                    f"{acc['f_p95'] / w:.4f}",
+                    f"{acc['g_abs'] / w:.4f}",
+                    f"{acc['g_p95'] / w:.4f}",
+                    f"{acc['cos'] / w:.4f}",
+                    f"{acc['ratio'] / w:.4f}",
+                ]
+            )
+        lines += [
+            "### Message-Gate Activations",
+            "",
+            *_md_table(
+                [
+                    "Pass",
+                    "Channel",
+                    "abs(forget) mean",
+                    "abs(forget) p95",
+                    "abs(gain) mean",
+                    "abs(gain) p95",
+                    "cos(x, message)",
+                    "rel update ratio",
+                ],
+                gate_rows,
+            ),
+            "",
+        ]
+
+    # 3. Cross-pass K/V similarity (local vs global loop physical layers)
+    kv_accum: dict[tuple[str, str], dict[str, float]] = {}
+    for telem in telemetry.values():
+        weight = max(float(telem.get("tokens", 0)), 1.0)
+        by_type = telem.get("kv_similarity", {}).get("by_layer_type", {})
+        for layer_type in ("local", "global"):
+            for pair, pair_stats in by_type.get(layer_type, {}).items():
+                acc = kv_accum.setdefault(
+                    (layer_type, pair), {"w": 0.0, "k_cos": 0.0, "k_l2": 0.0, "v_cos": 0.0, "v_l2": 0.0}
+                )
+                acc["w"] += weight
+                acc["k_cos"] += pair_stats["k"]["cosine"]["mean"] * weight
+                acc["k_l2"] += pair_stats["k"]["relative_l2"]["mean"] * weight
+                acc["v_cos"] += pair_stats["v"]["cosine"]["mean"] * weight
+                acc["v_l2"] += pair_stats["v"]["relative_l2"]["mean"] * weight
+    if kv_accum:
+        kv_rows = []
+        for layer_type in ("local", "global"):
+            for pair in ("0_1", "1_2", "0_2"):
+                acc = kv_accum.get((layer_type, pair))
+                if not acc:
+                    continue
+                w = acc["w"]
+                kv_rows.append(
+                    [
+                        layer_type,
+                        pair,
+                        f"{acc['k_cos'] / w:.4f}",
+                        f"{acc['k_l2'] / w:.4f}",
+                        f"{acc['v_cos'] / w:.4f}",
+                        f"{acc['v_l2'] / w:.4f}",
+                    ]
+                )
+        if kv_rows:
+            lines += [
+                "### Cross-Pass K/V Similarity (Local vs Global Loop Physical Layers)",
+                "",
+                *_md_table(["Layer Type", "Pass Pair", "K Cosine", "K Rel L2", "V Cosine", "V Rel L2"], kv_rows),
+                "",
+            ]
+
+    # 4. Block attention-residual weights (averaged over loop physical layers and token-weighted over passages)
+    res_accum: dict[tuple[str, str], dict[str, float]] = {}
+    for telem in telemetry.values():
+        weight = max(float(telem.get("tokens", 0)), 1.0)
+        layers = telem.get("attention_residuals", {}).get("layers", {})
+        per_pass_query: dict[tuple[str, str], list[tuple[float, float, float]]] = {}
+        for passes in layers.values():
+            for pass_id, queries in passes.items():
+                for qname, sources in queries.items():
+                    prelude_w = float(sources.get("block_0", 0.0))
+                    loop_blocks_w = sum(
+                        float(val) for key, val in sources.items() if key.startswith("block_") and key != "block_0"
+                    )
+                    partial_w = float(sources.get("partial", 0.0))
+                    per_pass_query.setdefault((pass_id, qname), []).append((prelude_w, loop_blocks_w, partial_w))
+        for key, vals in per_pass_query.items():
+            n = len(vals)
+            acc = res_accum.setdefault(key, {"w": 0.0, "block_0": 0.0, "loop_blocks": 0.0, "partial": 0.0})
+            acc["w"] += weight
+            acc["block_0"] += (sum(v[0] for v in vals) / n) * weight
+            acc["loop_blocks"] += (sum(v[1] for v in vals) / n) * weight
+            acc["partial"] += (sum(v[2] for v in vals) / n) * weight
+    if res_accum:
+        res_rows = []
+        for (pass_id, qname), acc in sorted(res_accum.items(), key=lambda item: (int(item[0][0]), item[0][1])):
+            w = acc["w"]
+            res_rows.append(
+                [
+                    f"pass {int(pass_id) + 1}",
+                    f"`{qname}`",
+                    f"{acc['block_0'] / w:.4f}",
+                    f"{acc['loop_blocks'] / w:.4f}",
+                    f"{acc['partial'] / w:.4f}",
+                ]
+            )
+        lines += [
+            "### Block Attention-Residual Weights (Loop Physical Layers)",
+            "",
+            *_md_table(["Pass", "Query", "Prelude (block_0)", "Loop Blocks (block_1+)", "Partial"], res_rows),
+            "",
+        ]
+
+    return lines
+
+
+def render_study_summary(report: dict) -> str:
+    """Render a readable Markdown report from a completed study `report`."""
+    study = report["study"]
+    lines = [f"# Study Summary: {study.get('name', 'unknown')}", ""]
+    if "run_id" in report:
+        lines.append(f"- Run ID: `{report['run_id']}`")
+    if "commit" in report:
+        lines.append(f"- Commit: `{report['commit']}`")
+    lines.append(f"- Device: `{study.get('device')}` (`{study.get('compute_dtype')}`)")
+    sizes = study.get("sizes", {})
+    lines.append(
+        f"- Slice sizes: short_passage={sizes.get('short_passage')}, "
+        f"long_passage={sizes.get('long_passage')}, long_context_from={sizes.get('long_context_from')}"
+    )
+    lines.append("")
+
+    ranked = _ranked_conditions(study)
+    lines += _render_baseline_section(study)
+    lines += _render_ranking_section(study, ranked)
+    lines += _render_domain_section(study, ranked)
+    lines += _render_telemetry_section(study.get("telemetry", {}))
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _serialize_interventions(interventions) -> dict:
+    return {
+        "kv_share_source": [list(pair) for pair in interventions.kv_share_source],
+        "kv_share_scope": interventions.kv_share_scope,
+        "bypass_message_gates": sorted(interventions.bypass_message_gates),
+        "loop_block_residual": interventions.loop_block_residual,
+        "loop_top_k": list(interventions.loop_top_k) if interventions.loop_top_k is not None else None,
+        "route_reuse_source": [list(pair) for pair in interventions.route_reuse_source],
+    }
+
 
 def check_configs_agree(config, reference_config) -> None:
     """The engine runs the real checkpoint with its defaults, which must be what the checkpoint's config says."""
@@ -378,8 +864,9 @@ def main() -> None:
     parser.add_argument("--results", type=Path, required=True, help="the report, a JSON file")
     parser.add_argument("--scratch", type=Path, required=True, help="a directory on temporary disk")
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
+    parser.add_argument("--study", choices=["loop", "moe", "all"], default=None)
     arguments = parser.parse_args()
-    job = Job(arguments.scratch, arguments.device, arguments.results)
+    job = Job(arguments.scratch, arguments.device, arguments.results, study=arguments.study)
     if not run_stages(job.stages(), arguments.results):
         raise SystemExit(1)
 
