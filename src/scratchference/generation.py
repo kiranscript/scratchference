@@ -7,7 +7,7 @@ from time import perf_counter
 import torch
 from torch import Tensor
 
-from scratchference.cache import Cache
+from scratchference.cache import Cache, check_context_length
 from scratchference.config import Config
 from scratchference.loading import Model
 from scratchference.model import forward_model, prefill
@@ -57,11 +57,8 @@ def generate(
         raise ValueError("the prompt has no tokens")
     if max_new_tokens < 1:
         raise ValueError(f"max_new_tokens must be at least 1, not {max_new_tokens}")
-    if len(prompt_ids) + max_new_tokens > config.max_context_length:
-        raise ValueError(
-            f"{len(prompt_ids)} prompt tokens and up to {max_new_tokens} new ones exceed the context cap of "
-            f"{config.max_context_length} (Config.max_context_length)"
-        )
+    asked = f"{len(prompt_ids)} prompt tokens and up to {max_new_tokens} new ones"
+    check_context_length(config, len(prompt_ids) + max_new_tokens, asked)
     cache = Cache(config)
 
     def tensor(token_ids: Sequence[int]) -> Tensor:

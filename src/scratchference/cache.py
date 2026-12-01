@@ -16,10 +16,14 @@ def check_limits(config: Config, cached: int, batch: int, new: int) -> None:
         raise ValueError(
             f"{batch} sequences exceed the batch size of {config.max_batch_size} (Config.max_batch_size)"
         )
-    if cached + new > config.max_context_length:
+    check_context_length(config, cached + new, f"{cached} cached and {new} new tokens")
+
+
+def check_context_length(config: Config, length: int, tokens: str) -> None:
+    """Fail if a sequence of `length` tokens is over the context cap. `tokens` describes them in the message."""
+    if length > config.max_context_length:
         raise ValueError(
-            f"{cached} cached and {new} new tokens exceed the context cap of {config.max_context_length} "
-            "(Config.max_context_length)"
+            f"{tokens} exceed the context cap of {config.max_context_length} (Config.max_context_length)"
         )
 
 
