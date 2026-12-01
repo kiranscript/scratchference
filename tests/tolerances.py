@@ -43,6 +43,8 @@ SCRATCH_BUDGET_GIB = 2.5
 
 # Perplexity of the fixed passages in the GPU run, the long one's over the predictions from position 8,192 on: the
 # largest allowed value of each. The run gates on them only once the developer has accepted them, by setting the flag
-# below. There are none until the first run has measured them.
-PERPLEXITY_THRESHOLDS: dict[str, float] | None = None
+# below. Until then it records and reports.
+#
+# PROPOSED from the first full GPU run, about 2% above what it measured, 4.805 and 13.876 (docs/gpu-runs/).
+PERPLEXITY_THRESHOLDS = {"short": 4.9, "long_context": 14.15}
 PERPLEXITY_THRESHOLDS_ACCEPTED = False
