@@ -6,7 +6,7 @@ import tarfile
 
 import pytest
 import torch
-from tiny import engine_config, prompt
+from tiny import Chat, engine_config
 
 from gpu_run import bootstrap
 from gpu_run.job import (
@@ -176,19 +176,6 @@ def test_scratch_memory_beyond_the_budget_fails_the_run():
 
     with pytest.raises(StageFailed, match="GPU 1.*2.6 GiB.*2.5 GiB"):
         judge_scratch({"gpu_memory": [{"scratch": 2.0}, {"scratch": 2.6}]}, budget=2.5)
-
-
-class Chat:
-    """A stand-in for the checkpoint's tokenizer, whose token ids the tiny vocabulary doesn't have."""
-
-    def encode(self, text):
-        return prompt()[0].tolist()
-
-    def encode_chat(self, messages, reasoning_effort=None):
-        return prompt()[0].tolist()
-
-    def decode(self, token_ids):
-        return " ".join(map(str, token_ids))
 
 
 AFTER_LAYER_PARITY = ["perplexity", "context cap", "transcript"]
