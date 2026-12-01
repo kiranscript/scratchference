@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from scratchference.cache import Cache, LayerCache, check_limits
+from scratchference.cache import Cache, LayerApplicationCache, check_limits
 from scratchference.config import Config
 from scratchference.loading import PhysicalLayer
 from scratchference.precision import linear, rounded
@@ -47,7 +47,7 @@ def forward_layer(
     if (messages is not None) != (pass_index > 0):
         raise ValueError("a layer receives messages on every pass after the first, and only then")
     weights, eps, compute = layer.weights, config.rms_norm_eps, layer.compute_dtype
-    entry = None if cache is None else cache.layer(layer.index, pass_index)
+    entry = None if cache is None else cache.layer_application(layer.index, pass_index)
     # Before anything is cached, so that a refused call leaves the cache as it was.
     check_limits(config, 0 if entry is None else entry.length, *hidden_states.shape[:2])
 
@@ -123,7 +123,7 @@ def softcap(x: Tensor, cap: float) -> Tensor:
     return torch.tanh(x / cap) * cap
 
 
-def preceded(x: Tensor, taps: int, entry: LayerCache | None, name: str) -> Tensor:
+def preceded(x: Tensor, taps: int, entry: LayerApplicationCache | None, name: str) -> Tensor:
     """x [batch, sequence, channels] preceded by the `taps - 1` tokens before it, for a causal convolution.
 
     They come from the cache `entry`, under the convolution's `name`. Without an entry they are zeros.
@@ -133,7 +133,7 @@ def preceded(x: Tensor, taps: int, entry: LayerCache | None, name: str) -> Tenso
     return entry.extend_convolution(name, x, taps)
 
 
-def short_conv(x: Tensor, weight: Tensor, entry: LayerCache | None, name: str) -> Tensor:
+def short_conv(x: Tensor, weight: Tensor, entry: LayerApplicationCache | None, name: str) -> Tensor:
     """Causal depthwise convolution over tokens, weight [channels, 1, taps]. Adds its input back."""
     channels, _, taps = weight.shape
     extended = preceded(x, taps, entry, name).transpose(1, 2)
@@ -142,7 +142,7 @@ def short_conv(x: Tensor, weight: Tensor, entry: LayerCache | None, name: str) -
 
 
 def dynamic_short_conv(
-    x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor, entry: LayerCache | None, name: str
+    x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor, entry: LayerApplicationCache | None, name: str
 ) -> Tensor:
     """Causal depthwise convolution over tokens whose taps change from token to token. Adds its input back.
 
@@ -189,7 +189,7 @@ def attention(
     value_input: Tensor,
     positions: Tensor,
     is_global: bool,
-    entry: LayerCache | None = None,
+    entry: LayerApplicationCache | None = None,
 ) -> Tensor:
     """Causal attention with relative-position logits, an attention sink and a gated output.
 

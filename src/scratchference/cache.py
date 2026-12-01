@@ -32,23 +32,24 @@ class Cache:
 
     def __init__(self, config: Config):
         self.config = config
-        self._layers: dict[tuple[int, int], LayerCache] = {}
+        self._layer_applications: dict[tuple[int, int], LayerApplicationCache] = {}
 
     @property
     def length(self) -> int:
         """The number of tokens each sequence has run through the whole model."""
-        first = self._layers.get((0, 0))
+        first = self._layer_applications.get((0, 0))
         return 0 if first is None else first.length
 
-    def layer(self, layer_index: int, pass_index: int) -> "LayerCache":
+    def layer_application(self, layer_index: int, pass_index: int) -> "LayerApplicationCache":
         """The entries of one layer application."""
-        if (layer_index, pass_index) not in self._layers:
+        key = layer_index, pass_index
+        if key not in self._layer_applications:
             window = None if layer_index in self.config.global_layers else self.config.sliding_window_size
-            self._layers[layer_index, pass_index] = LayerCache(self.config.max_context_length, window)
-        return self._layers[layer_index, pass_index]
+            self._layer_applications[key] = LayerApplicationCache(self.config.max_context_length, window)
+        return self._layer_applications[key]
 
 
-class LayerCache:
+class LayerApplicationCache:
     """One layer application's keys and values, and the last inputs of its four short convolutions.
 
     A global layer keeps every token's keys and values, in room set aside for the context cap. A local layer keeps

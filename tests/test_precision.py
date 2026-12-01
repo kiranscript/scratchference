@@ -113,7 +113,7 @@ def test_cached_keys_and_values_are_in_the_compute_precision(stored_precision_ch
     prefill(config, model, prompt(), cache)
 
     for layer_index, pass_index in [(0, 0), (3, 2)]:
-        entry = cache.layer(layer_index, pass_index)
+        entry = cache.layer_application(layer_index, pass_index)
         new = torch.zeros(1, 2, 0, config.head_dim, dtype=compute_dtype)
         assert {x.dtype for x in entry.extend_keys_values(new, new)} == {compute_dtype}
 
