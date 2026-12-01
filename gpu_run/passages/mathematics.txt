@@ -1,0 +1,87 @@
+\section{Introduction}
+\label{sec:intro}
+
+In a recent paper~\cite{EkhadZeilberger2021Deep} Ekhad and Zeilberger numerically investigated several problems on the asymptotic enumeration of lattice paths. 
+This led to many conjectures, among which we will answer some in this note. 
+They are all related to generalizations of the famous ballot problem which we present now.
+
+The \emph{ballot problem} is probably one of the oldest problems on lattice path enumeration.
+There exist various formulations, yet all of them have the following question in common:
+Consider an election between two candidates, say A and B, who both receive $n$ votes. 
+What is the probability that A is never behind B during the count?
+The result is surprisingly simple:
+\begin{align*}
+	\frac{1}{n+1}.
+\end{align*}
+The first reported answer was given by Bertrand~\cite{Bertrand87} in 1887, which was shortly after also rigorously proved by Andr\'e~\cite{Andre87}.
+Let us call the sequence of possible countings leading to a tie a \emph{ballot sequence}.
+Then, what lies behind this beautiful result, is the fact that the total number of votes are counted by the famous \emph{Catalan numbers} 
+\begin{align}
+	\label{eq:Catalan}
+	\frac{1}{n+1} \binom{2n}{n}.
+\end{align}
+
+A proof strategy consists in reformulating this question into one about lattice paths in the integer lattice $\Z^2$. 
+We model a vote for A by a unit step in x-direction $(1,0)$ and a vote for B by a unit step in y-direction $(0,1)$. 
+The paths start at the origin $(0,0)$ and end at $(n,n)$. 
+We are then interested in the total number of paths that are constraint to the region 
+\begin{align*}
+	\left\{ (x,y) \in \Z^2~:~x \geq y \right\}. 
+\end{align*}
+These paths are also famously known as \emph{Dyck paths}, being obviously enumerated by the Catalan numbers~\cite{stan99}.
+For more on the ballot problem and the history of lattice paths we refer to the beautiful surveys by Humpreys~\cite{Humphreys2010History} and Krattenthaler~\cite{Krattenthaler2015LP}. 
+
+As an answer to such questions, one strives for the most detailed possible one. 
+Most desirable is therefore a closed-form expression such as~\eqref{eq:Catalan}.
+Often, however, this does not exist or is very complicated but we are still sometimes able to derive its asymptotics. 
+Let $a_n$ be the number of paths of length $n$. 
+Then for ``well-behaved'' sequences we expect for $n\to\infty$ the structure
+\begin{align}
+	\label{eq:asymptotics}
+	a_n \sim C \, \mu^n \, n^\alpha,
+\end{align}
+where $C$ is a constant, $\mu$ the \emph{exponential growth}, and $\alpha$ the \emph{critical exponent}.
+Note that general sequences may include additional terms such as $n!$, $n^n$, or more complicated terms such as $\mu^{n^{\sigma}}$ known as stretched exponentials~\cite{ElveyPriceFangWallner2019Compacted}. 
+In the context of this note, the structure~\eqref{eq:asymptotics} will suffice.
+
+Now the ballot problem can be generalized in many ways. 
+For our purposes, let $a,b \in \Z_{>0}$ be two positive integers that are relatively prime. 
+Then, we consider walks with positive unit steps as above that go from the origin $(0,0)$ to the point $(an,bn)$ and are constraint to the region $bx - ay \geq 0$.  
+The special case $a=b=1$ gives the ballot sequence enumerated by Catalan numbers, while $a=1$ and general $b$ leads to \emph{Fuss--Catalan numbers}.
+%
+The asymptotics of the general problem is answered in~\cite{BanderierWallner16} and can be tricky due to possible cancellations (see for example the conjecture by Knuth\footnote{\url{https://www-cs-faculty.stanford.edu/~knuth/flaj2014.pdf} [viewed 25.05.2021]} for $a=2$ and $b=5$ answered therein).
+What is remarkable in these 2-dimensional models is the universality of the critical exponent~$\alpha$: in all cases it is equal to $-3/2$.
+
+%\newcommand{\bara}{\bar{a}}
+%\newcommand{\barb}{\bar{b}}
+%\newcommand{\barc}{\bar{c}}
+\newcommand{\bara}{A}
+\newcommand{\barb}{B}
+\newcommand{\barc}{C}
+
+A natural next step is to ask the same question in higher dimensions. 
+Here the critical exponent is not universal as we will see below and many open questions remain. 
+%
+From now on we focus on \emph{generalized ballot sequences in 3 dimensions} which count the following:
+%
+\begin{definition}[Generalized 3-ballot walks]
+\label{def:gen3ballot}
+Let $a,b,c \in \Z_{>0}$ be positive integers such that $\gcd(a,b,c)=1$ and define $M=\operatorname{lcm}(a,b,c)$. 
+Generalized 3-ballot walks are walks from the origin $(0,0,0)$ to $(an, bn, cn)$ using unit steps $(1,0,0), (0,1,0), (0,0,1)$ that are constraint to stay in the region
+\begin{align*}
+	\bara x &\geq 
+	\barb y \geq 
+	\barc z \geq 0, 
+	&& \text{ where } &
+	\bara&:=\frac{M}{a},~
+	\barb:=\frac{M}{b},~
+	\barc:=\frac{M}{c}.
+\end{align*}
+\end{definition}
+%
+Ekhad and Zeilberger~\cite{EkhadZeilberger2021Deep} numerically computed the critical exponent~$\alpha$ for all models with $1 \leq a \leq b \leq c \leq 4$ such that $\gcd(a,b,c)=1$.
+We will derive closed forms for these values, show that all except $a=b=c=1$ are irrational, and explain why this suffices to show that the corresponding generating function is not D-finite (an important notion defined in the next section). 
+
+\begin{remark}
+	The list in~\cite[page~5]{EkhadZeilberger2021Deep} unfortunately contains some typos. It does not state $(a,b,c)$ but $(\barc,\barb,\bara)$. Note that it may also be interpreted as $(\bara,\barb,\barc)$; see Lemma~\ref{lem:swapAC}. 
+\end{remark}
