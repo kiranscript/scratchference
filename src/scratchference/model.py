@@ -1,6 +1,7 @@
 """The whole text model: token ids in, logits out."""
 
 from collections.abc import Callable
+from functools import partial
 from typing import NamedTuple
 
 import torch
@@ -8,6 +9,7 @@ from torch import Tensor
 
 from scratchference.cache import Cache, check_limits
 from scratchference.config import Config
+from scratchference.interventions import Interventions
 from scratchference.layer import (
     attention_residual,
     block_states_after,
@@ -53,6 +55,7 @@ def forward_model(
     cache: Cache | None = None,
     logits_for_last: int | None = None,
     observe: Callable[[LayerApplication], None] | None = None,
+    interventions: Interventions | None = None,
 ) -> Tensor:
     """Next-token logits [batch, sequence, unpadded vocab] at the positions of `token_ids` [batch, sequence].
 
@@ -62,11 +65,21 @@ def forward_model(
 
     With a `cache`, `token_ids` continue the sequences it has seen, and it takes them in. Only the last
     `logits_for_last` positions get logits, all of them by default. `observe` is called with every layer application
-    as it finishes.
+    as it finishes. `interventions` alters loop execution for ablation and routing studies; None runs unmodified.
     """
+    if interventions is not None:
+        interventions.validate_for(config)
     eps = config.rms_norm_eps
     past = 0 if cache is None else cache.length
     positions = past + torch.arange(token_ids.shape[1], device=token_ids.device)
+    pass_kv: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
+    pass_routes: dict[tuple[int, int], Tensor] = {}
+
+    def store_kv(key: tuple[int, int], k: Tensor, v: Tensor) -> None:
+        pass_kv[key] = (k, v)
+
+    def store_route(key: tuple[int, int], chosen: Tensor) -> None:
+        pass_routes[key] = chosen
 
     def apply(
         layers: list[PhysicalLayer], start: States, pass_index: int = 0, previous: States | None = None
@@ -79,8 +92,32 @@ def forward_model(
             messages = None
             if previous is not None:
                 messages = loop_messages(config, layer, previous.block_states, previous.hidden_states)
+            shared_kv = record_kv = shared_chosen = record_chosen = None
+            if interventions is not None:
+                kv_source = interventions.kv_source_for(config, layer.index, pass_index)
+                if kv_source is not None:
+                    shared_kv = pass_kv[(layer.index, kv_source)]
+                elif interventions.kv_needed_by_later_pass(config, layer.index, pass_index):
+                    record_kv = partial(store_kv, (layer.index, pass_index))
+                route_source = interventions.route_source_for(config, layer.index, pass_index)
+                if route_source is not None:
+                    shared_chosen = pass_routes[(layer.index, route_source)]
+                elif interventions.route_needed_by_later_pass(config, layer.index, pass_index):
+                    record_chosen = partial(store_route, (layer.index, pass_index))
             output = forward_layer(
-                config, layer, hidden_states, block_states, positions, pass_index, messages, cache
+                config,
+                layer,
+                hidden_states,
+                block_states,
+                positions,
+                pass_index,
+                messages,
+                cache,
+                interventions=interventions,
+                shared_kv=shared_kv,
+                record_kv=record_kv,
+                shared_chosen=shared_chosen,
+                record_chosen=record_chosen,
             )
             if observe is not None:
                 observe(
@@ -128,7 +165,13 @@ def unembed(config: Config, model: Model, hidden_states: Tensor) -> Tensor:
     return softcap(logits, config.final_logit_softcapping)
 
 
-def prefill(config: Config, model: Model, token_ids: Tensor, cache: Cache) -> Tensor:
+def prefill(
+    config: Config,
+    model: Model,
+    token_ids: Tensor,
+    cache: Cache,
+    interventions: Interventions | None = None,
+) -> Tensor:
     """Run a prompt, or more of a sequence, through the model a chunk at a time, into the `cache`.
 
     Returns the next-token logits [batch, 1, unpadded vocab] after the last token.
@@ -137,5 +180,5 @@ def prefill(config: Config, model: Model, token_ids: Tensor, cache: Cache) -> Te
     check_limits(config, cache.length, *token_ids.shape)
     *earlier, last = token_ids.split(config.prefill_chunk_size, dim=1)
     for chunk in earlier:
-        forward_model(config, model, chunk, cache, logits_for_last=0)
-    return forward_model(config, model, last, cache, logits_for_last=1)
+        forward_model(config, model, chunk, cache, logits_for_last=0, interventions=interventions)
+    return forward_model(config, model, last, cache, logits_for_last=1, interventions=interventions)
