@@ -38,7 +38,7 @@ class Config:
     max_context_length: int = 32768
     # The most tokens `prefill` runs through the model at once, which bounds its scratch memory. The budget at the
     # context cap is 2.5 GiB per GPU beyond the weights and the cache. A global layer's attention needs the most:
-    # about 1.6 GiB for a chunk of 256 in FP32. On two T4s in FP16, prefill to the cap took 1.99 GiB on each.
+    # about 1.6 GiB for a chunk of 256 in FP32. On two T4s in FP16, prefill to the cap took 1.62 GiB on each.
     prefill_chunk_size: int = 256
 
     def __post_init__(self):

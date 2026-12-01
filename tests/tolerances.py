@@ -49,16 +49,17 @@ DECODER_MAX_RELATIVE_DIFF = 1e-6
 # reference's FP32 layers on the CPU. Largest allowed value of each measurement, over every case. The run gates on
 # them only once the developer has accepted them, by setting the flag below. Until then it records and reports.
 #
-# PROPOSED from the first GPU run, about 3 times the largest value it measured (docs/gpu-runs/):
+# PROPOSED from the GPU run of 2026-12-01, about 3 times the largest value it measured (docs/gpu-runs/):
 #
-# - median position: measured up to 5.7e-4. Plain FP16 rounding, which a mistake in the wiring would dwarf.
-# - whole tensor: measured up to 4.7e-3, and up to 5.0e-4 in the cases where every token kept its experts.
-# - worst position: measured up to 6.1e-2. FP16 rounding sends a few tokens to a different 8th expert than FP32 does,
-#   when the 8th and 9th router scores all but tie. Elsewhere the worst position was 1.3e-3.
+# - median position: measured up to 7.3e-4. Plain FP16 rounding, which a mistake in the wiring would dwarf.
+# - whole tensor: measured up to 7.1e-3, and up to 7.4e-4 in the cases whose worst position stayed within 5e-3.
+# - worst position: measured up to 0.13, and up to 4.5e-3 in those cases. An earlier run, on older casts, traced
+#   positions this far off to FP16 rounding sending a token to a different 8th expert than FP32 does, when the 8th and
+#   9th router scores all but tie. This run didn't repeat that diagnostic.
 REAL_LAYER_PARITY_THRESHOLDS = {
-    "median_position_relative_l2": 2e-3,
-    "relative_l2": 1.5e-2,
-    "worst_position_relative_l2": 0.2,
+    "median_position_relative_l2": 2.5e-3,
+    "relative_l2": 2.2e-2,
+    "worst_position_relative_l2": 0.4,
 }
 REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = False
 
@@ -70,6 +71,6 @@ SCRATCH_BUDGET_GIB = 2.5
 # largest allowed value of each. The run gates on them only once the developer has accepted them, by setting the flag
 # below. Until then it records and reports.
 #
-# PROPOSED from the first full GPU run, about 2% above what it measured, 4.805 and 13.876 (docs/gpu-runs/).
-PERPLEXITY_THRESHOLDS = {"short": 4.9, "long_context": 14.15}
+# PROPOSED from the GPU run of 2026-12-01, about 2% above what it measured, 4.840 and 13.879 (docs/gpu-runs/).
+PERPLEXITY_THRESHOLDS = {"short": 4.94, "long_context": 14.15}
 PERPLEXITY_THRESHOLDS_ACCEPTED = False
