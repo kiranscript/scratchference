@@ -101,6 +101,25 @@ def run_logged(command: list[str], log: Path, **kwargs) -> int:
     return process.wait()
 
 
+def job_command(settings: dict, results: Path, temp: Path) -> list[str]:
+    command = [
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "gpu_run.job",
+        "--results",
+        str(results),
+        "--scratch",
+        str(temp),
+        "--device",
+        settings["device"],
+    ]
+    if settings.get("study"):
+        command += ["--study", settings["study"]]
+    return command
+
+
 def main(settings: dict) -> None:
     RESULTS.mkdir(parents=True, exist_ok=True)
     results, log = RESULTS / "results.json", RESULTS / "run.log"
@@ -139,8 +158,7 @@ def main(settings: dict) -> None:
         sys.exit(f"{stage} failed: {message}")
 
     # The job takes the report over and adds its own stages to it.
-    job = ["run", "--no-sync", "python", "-m", "gpu_run.job", "--results", str(results), "--scratch", str(TEMP)]
-    code = run_logged(uv + job + ["--device", settings["device"]], log, cwd=project, env=environment)
+    code = run_logged(uv + job_command(settings, results, TEMP), log, cwd=project, env=environment)
     report = json.loads(results.read_text())
     if code != 0 and report["status"] == "running":
         # It died without saying why, most likely for lack of memory.
