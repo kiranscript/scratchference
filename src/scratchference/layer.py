@@ -2,18 +2,23 @@
 matmuls run in the compute precision, and where the casts are."""
 
 import math
+from collections.abc import Callable
+from functools import partial
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from scratchference.cache import Cache, LayerCache, check_limits
+from scratchference.cache import Cache, LayerApplicationCache, check_limits
 from scratchference.config import Config
 from scratchference.loading import PhysicalLayer
-from scratchference.precision import linear
+from scratchference.precision import linear, rounded
 
 # The reference fixes this for attention residuals, whatever `rms_norm_eps` says.
 ATTENTION_RESIDUAL_EPS = 1e-6
+
+# Given x [batch, sequence, channels] and `taps`, x preceded by the `taps - 1` tokens before it.
+Preceding = Callable[[Tensor, int], Tensor]
 
 
 def forward_layer(
@@ -46,8 +51,8 @@ def forward_layer(
         raise ValueError("positions must be consecutive, one per token: packed sequences are not supported")
     if (messages is not None) != (pass_index > 0):
         raise ValueError("a layer receives messages on every pass after the first, and only then")
-    weights, eps = layer.weights, config.rms_norm_eps
-    entry = None if cache is None else cache.layer(layer.index, pass_index)
+    weights, eps, compute = layer.weights, config.rms_norm_eps, layer.compute_dtype
+    entry = None if cache is None else cache.layer_application(layer.index, pass_index)
     # Before anything is cached, so that a refused call leaves the cache as it was.
     check_limits(config, 0 if entry is None else entry.length, *hidden_states.shape[:2])
 
@@ -64,27 +69,36 @@ def forward_layer(
     if messages is not None:
         gated = zip(("attn", "k", "v"), inputs, messages.unbind(-2))
         inputs = [message_gate(config, weights, name, x, message) for name, x, message in gated]
-    inputs = [rms_norm(x, eps) * weights[f"{norm}.weight"] for x, norm in zip(inputs, norms)]
-    attention_output = attention(config, weights, *inputs, positions, is_global, entry)
-    attention_output = short_conv(attention_output, weights["attn_sconv.weight"], entry, "attn")
+    inputs = [rounded(rms_norm(x, eps) * weights[f"{norm}.weight"], compute) for x, norm in zip(inputs, norms)]
+    attention_output = attention(config, layer, *inputs, positions, is_global, entry)
+    attention_output = short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn"))
+    attention_output = rounded(attention_output, compute)
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
-    if opens_block(config, layer.index):
-        block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
-        residual = attention_output
-    else:
-        residual = hidden_states + attention_output
+    block_states = block_states_after(config, layer.index, block_states, hidden_states)
+    residual = attention_output if opens_block(config, layer.index) else hidden_states + attention_output
 
     x = attention_residual(layer.mlp_query, block_states, residual)
     if messages is not None:
         x = message_gate(config, weights, "mlp", x, messages[..., 3, :])
-    x = rms_norm(x, eps) * weights["mlp_norm.weight"]
-    return residual + short_conv(moe(config, layer, x), weights["mlp_sconv.weight"], entry, "mlp")
+    x = rounded(rms_norm(x, eps) * weights["mlp_norm.weight"], compute)
+    mlp_output = short_conv(moe(config, layer, x), weights["mlp_sconv.weight"], preceding(entry, "mlp"))
+    mlp_output = rounded(mlp_output, compute)
+    return rounded(residual + mlp_output, compute)
 
 
 def opens_block(config: Config, layer_index: int) -> bool:
     """Whether a physical layer is the first of its block, so that its input is saved as a block state."""
     return layer_index % config.n_layers_per_attn_res_block == 0
+
+
+def block_states_after(config: Config, layer_index: int, block_states: Tensor, hidden_states: Tensor) -> Tensor:
+    """The block states a physical layer leaves behind: those it received, plus its input `hidden_states` if it opens a
+    block.
+    """
+    if not opens_block(config, layer_index):
+        return block_states
+    return torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
 
 
 def loop_messages(config: Config, layer: PhysicalLayer, block_states: Tensor, final_state: Tensor) -> Tensor:
@@ -116,26 +130,25 @@ def softcap(x: Tensor, cap: float) -> Tensor:
     return torch.tanh(x / cap) * cap
 
 
-def preceded(x: Tensor, taps: int, entry: LayerCache | None, name: str) -> Tensor:
-    """x [batch, sequence, channels] preceded by the `taps - 1` tokens before it, for a causal convolution.
-
-    They come from the cache `entry`, under the convolution's `name`. Without an entry they are zeros.
+def preceding(entry: LayerApplicationCache | None, name: str) -> Preceding:
+    """What a causal convolution takes its earlier tokens from: the cache `entry`, under the convolution's `name`.
+    Without an entry they are zeros.
     """
     if entry is None:
-        return F.pad(x, (0, 0, taps - 1, 0))
-    return entry.extend_convolution(name, x, taps)
+        return lambda x, taps: F.pad(x, (0, 0, taps - 1, 0))
+    return partial(entry.extend_convolution, name)
 
 
-def short_conv(x: Tensor, weight: Tensor, entry: LayerCache | None, name: str) -> Tensor:
+def short_conv(x: Tensor, weight: Tensor, preceded: Preceding) -> Tensor:
     """Causal depthwise convolution over tokens, weight [channels, 1, taps]. Adds its input back."""
     channels, _, taps = weight.shape
-    extended = preceded(x, taps, entry, name).transpose(1, 2)
+    extended = preceded(x, taps).transpose(1, 2)
     convolved = F.conv1d(extended, weight, groups=channels).transpose(1, 2)
     return (convolved + x) / math.sqrt(taps + 1)
 
 
 def dynamic_short_conv(
-    x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor, entry: LayerCache | None, name: str
+    x: Tensor, static_taps: Tensor, tap_projection: Tensor, source: Tensor, preceded: Preceding
 ) -> Tensor:
     """Causal depthwise convolution over tokens whose taps change from token to token. Adds its input back.
 
@@ -148,7 +161,7 @@ def dynamic_short_conv(
     dynamic = linear(source, tap_projection).view(batch, length, heads, 1, taps)
     weights = static_taps.T.view(heads, channels // heads, taps) + dynamic
     # windows[..., lag] is the channel's value `lag` tokens back.
-    windows = preceded(x, taps, entry, name).transpose(1, 2).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
+    windows = preceded(x, taps).transpose(1, 2).unfold(-1, taps, 1).flip(-1).transpose(1, 2)
     convolved = (windows.reshape(weights.shape) * weights).sum(-1).reshape_as(x)
     # The reference divides by more here than in the static convolution.
     return (convolved + x) / math.sqrt(2 * taps + 1)
@@ -176,13 +189,13 @@ def message_gate(config: Config, weights: dict[str, Tensor], name: str, x: Tenso
 
 def attention(
     config: Config,
-    weights: dict[str, Tensor],
+    layer: PhysicalLayer,
     query_input: Tensor,
     key_input: Tensor,
     value_input: Tensor,
     positions: Tensor,
     is_global: bool,
-    entry: LayerCache | None = None,
+    entry: LayerApplicationCache | None = None,
 ) -> Tensor:
     """Causal attention with relative-position logits, an attention sink and a gated output.
 
@@ -192,22 +205,23 @@ def attention(
     """
     batch, length, _ = query_input.shape
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
-    compute = weights["attn.wq_du.weight"].dtype
+    weights, compute = layer.weights, layer.compute_dtype
 
     def project(name: str, x: Tensor = query_input) -> Tensor:
         return linear(x, weights[f"attn.{name}.weight"])
 
     def convolve(name: str, states: Tensor, source: Tensor) -> Tensor:
+        preceded = preceding(entry, name)
         if not is_global:
-            return short_conv(states, weights[f"attn.{name}.weight"], entry, name)
+            return rounded(short_conv(states, weights[f"attn.{name}.weight"], preceded), compute)
         static_taps, tap_projection = weights[f"attn.{name}.static_w"], weights[f"attn.{name}.weight_proj"]
-        return dynamic_short_conv(states, static_taps, tap_projection, source, entry, name)
+        return rounded(dynamic_short_conv(states, static_taps, tap_projection, source, preceded), compute)
 
     def split_heads(states: Tensor) -> Tensor:
         return states.view(batch, length, states.shape[-1] // config.head_dim, config.head_dim)
 
     q = split_heads(project("wq_du")) * weights["attn.q_l2_clip.scale"]
-    q = l2_clip(q, config.qk_l2_clip_threshold)
+    q = rounded(l2_clip(q, config.qk_l2_clip_threshold), compute)
     if is_global:
         q = log_scale(config, q, positions)
     q = q.transpose(1, 2)
@@ -225,12 +239,12 @@ def attention(
     # The queries are the last of the keys' tokens.
     places = torch.arange(keys, device=query_input.device)
     distance = places[-length:, None] - places[None, :]
-    # The matmul is in the compute precision. The logits are FP32 from here on, or what is added to them in place would
-    # be rounded to it.
-    logits = grouped_matmul(q.to(compute), k.transpose(2, 3)).float()
-    logits /= math.sqrt(config.head_dim)
+    # The logits are in the compute precision until the softmax, so what is added to them in place is rounded to it.
+    logits = grouped_matmul(q.to(compute), k.transpose(2, 3))
+    logits *= config.head_dim**-0.5
     relative_states = project("wr_du").view(batch, length, heads, config.d_rel)
-    relative_states = l2_clip(relative_states * weights["attn.rel_l2_clip.scale"], config.rel_l2_clip_threshold)
+    relative_states = relative_states * weights["attn.rel_l2_clip.scale"]
+    relative_states = rounded(l2_clip(relative_states, config.rel_l2_clip_threshold), compute)
     if is_global:
         relative_states = log_scale(config, relative_states, positions)
     # No query here reaches keys before `near` within the relative extent, so their relative logits aren't computed.
@@ -245,8 +259,8 @@ def attention(
     # The sink is one more logit per query, with a zero value: it only absorbs probability.
     sink = project("attn_sink_proj").transpose(1, 2).unsqueeze(-1)
     # Renaming frees the logits without the sink before the softmax needs its room.
-    logits = torch.cat([logits, sink], dim=-1)
-    probabilities = torch.softmax(logits, dim=-1)[..., :-1]
+    logits = torch.cat([logits, sink.to(compute)], dim=-1)
+    probabilities = torch.softmax(logits, dim=-1, dtype=torch.float32)[..., :-1]
 
     output = grouped_matmul(probabilities.to(compute), v).float()
     output = output.transpose(1, 2).reshape(batch, length, heads * config.head_dim)
@@ -301,4 +315,4 @@ def moe(config: Config, layer: PhysicalLayer, x: Tensor) -> Tensor:
         up = linear(tokens[token], up_weight)
         activated = softcap(gate, config.mlp_gate_softcap) * torch.sigmoid(gate) * softcap(up, config.mlp_up_softcap)
         output.index_add_(0, token, linear(activated, down_weight) * mix[token, slot, None])
-    return output.view_as(x)
+    return rounded(output, layer.compute_dtype).view_as(x)

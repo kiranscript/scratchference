@@ -227,6 +227,15 @@ def test_nothing_is_uploaded_without_quota(repo, tmp_path):
     assert not [call for call in kaggle.calls() if call[0] in ("datasets", "kernels")]
 
 
+# A run whose prompts all reach their token limits takes about 3.1 h, so that much quota and a little more could cut it
+# off.
+def test_quota_short_of_a_run_to_every_token_limit_is_not_enough(repo, tmp_path):
+    kaggle = FakeKaggle(tmp_path / "kaggle", gpu_hours="3.10h", report=PASSED)
+
+    with pytest.raises(GPURunError, match="3.10 h is left"):
+        run(repo, kaggle)
+
+
 def test_a_missing_kaggle_tool_says_how_to_install_it(repo):
     with pytest.raises(GPURunError, match="uv tool install kaggle"):
         start_gpu_run(Options(root=repo, kaggle=("no-such-kaggle-tool",)))

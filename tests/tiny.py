@@ -93,6 +93,26 @@ def prompt() -> torch.Tensor:
     return torch.randint(0, UNPADDED_VOCAB_SIZE, (1, SEQUENCE_LENGTH), generator=generator)
 
 
+class Chat:
+    """A stand-in for the checkpoint's tokenizer, whose token ids the tiny vocabulary doesn't have: every text and
+    conversation encodes as the tiny prompt, and a token reads as its number. It notes the conversations it was `asked`
+    to encode.
+    """
+
+    def __init__(self):
+        self.asked = []
+
+    def encode(self, text: str) -> list[int]:
+        return prompt()[0].tolist()
+
+    def encode_chat(self, messages: list[dict], reasoning_effort: float | None = None) -> list[int]:
+        self.asked.append((messages, reasoning_effort))
+        return prompt()[0].tolist()
+
+    def decode(self, token_ids: list[int]) -> str:
+        return "".join(f"[{token_id}]" for token_id in token_ids)
+
+
 def save_checkpoint(model: Inkling2LoopForCausalLM, directory: Path) -> Path:
     """The reference's weights, saved under the original checkpoint's tensor names."""
     model.save_pretrained(directory)

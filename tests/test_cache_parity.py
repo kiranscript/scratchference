@@ -153,7 +153,7 @@ def test_more_sequences_than_the_batch_size_are_refused(model, expected, run):
 def test_a_local_layer_keeps_only_the_last_window_minus_one_positions(pieces):
     config = engine_config()
     assert config.sliding_window_size == 4 and 0 not in config.global_layers
-    entry = Cache(config).layer(0, 0)
+    entry = Cache(config).layer_application(0, 0)
     # Each token's key and value hold its place in the sequence.
     places = torch.arange(11.0).view(1, 1, -1, 1)
 
@@ -168,7 +168,7 @@ def test_a_local_layer_keeps_only_the_last_window_minus_one_positions(pieces):
 
 def test_a_global_layer_keeps_every_position():
     config = engine_config()
-    entry = Cache(config).layer(config.global_layers[0], 0)
+    entry = Cache(config).layer_application(config.global_layers[0], 0)
     places = torch.arange(11.0).view(1, 1, -1, 1)
 
     for chunk in places.split(1, dim=2):

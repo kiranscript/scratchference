@@ -8,9 +8,16 @@ from torch import Tensor
 
 from scratchference.cache import Cache, check_limits
 from scratchference.config import Config
-from scratchference.layer import attention_residual, forward_layer, loop_messages, opens_block, rms_norm, softcap
+from scratchference.layer import (
+    attention_residual,
+    block_states_after,
+    forward_layer,
+    loop_messages,
+    rms_norm,
+    softcap,
+)
 from scratchference.loading import Model, PhysicalLayer
-from scratchference.precision import linear
+from scratchference.precision import linear, rounded
 
 # The unembedding is upcast to FP32 this many rows at a time, so that a whole FP32 copy of it is never held.
 VOCAB_ROWS_PER_CHUNK = 16384
@@ -81,8 +88,7 @@ def forward_model(
                         layer.index, pass_index, hidden_states, block_states, messages, positions, output
                     )
                 )
-            if opens_block(config, layer.index):
-                block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
+            block_states = block_states_after(config, layer.index, block_states, hidden_states)
             hidden_states = output
         return States(hidden_states, block_states)
 
@@ -90,6 +96,7 @@ def forward_model(
     prelude, loop, coda = model.layers[:start], model.layers[start:end], model.layers[end:]
 
     embedded = rms_norm(model.embedding[token_ids.to(model.embedding.device)].float(), eps) * model.embed_norm
+    embedded = rounded(embedded, model.layers[0].compute_dtype)
     no_block_states = embedded.unsqueeze(-2)[..., :0, :]
     after_prelude = apply(prelude, States(embedded, no_block_states))
     after_pass = apply(loop, after_prelude)
@@ -109,9 +116,11 @@ def forward_model(
 def unembed(config: Config, model: Model, hidden_states: Tensor) -> Tensor:
     """The final norm, the unembedding and the softcap: states [..., hidden] to logits [..., unpadded vocab].
 
-    The projection runs in FP32, whatever the compute precision, so that nothing overflows unnoticed.
+    The norm's output is rounded to the compute precision, as the reference's is. The projection runs in FP32, whatever
+    the compute precision, so that nothing overflows unnoticed.
     """
     hidden_states = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps) * model.norm
+    hidden_states = rounded(hidden_states, model.layers[-1].compute_dtype)
     chunks = model.unembedding.split(VOCAB_ROWS_PER_CHUNK)
     logits = torch.cat([linear(hidden_states, chunk.float()) for chunk in chunks], dim=-1)
     if not torch.isfinite(logits).all():

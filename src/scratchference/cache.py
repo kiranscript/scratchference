@@ -16,10 +16,14 @@ def check_limits(config: Config, cached: int, batch: int, new: int) -> None:
         raise ValueError(
             f"{batch} sequences exceed the batch size of {config.max_batch_size} (Config.max_batch_size)"
         )
-    if cached + new > config.max_context_length:
+    check_context_length(config, cached + new, f"{cached} cached and {new} new tokens")
+
+
+def check_context_length(config: Config, length: int, tokens: str) -> None:
+    """Fail if a sequence of `length` tokens is over the context cap. `tokens` describes them in the message."""
+    if length > config.max_context_length:
         raise ValueError(
-            f"{cached} cached and {new} new tokens exceed the context cap of {config.max_context_length} "
-            "(Config.max_context_length)"
+            f"{tokens} exceed the context cap of {config.max_context_length} (Config.max_context_length)"
         )
 
 
@@ -28,23 +32,24 @@ class Cache:
 
     def __init__(self, config: Config):
         self.config = config
-        self._layers: dict[tuple[int, int], LayerCache] = {}
+        self._layer_applications: dict[tuple[int, int], LayerApplicationCache] = {}
 
     @property
     def length(self) -> int:
         """The number of tokens each sequence has run through the whole model."""
-        first = self._layers.get((0, 0))
+        first = self._layer_applications.get((0, 0))
         return 0 if first is None else first.length
 
-    def layer(self, layer_index: int, pass_index: int) -> "LayerCache":
+    def layer_application(self, layer_index: int, pass_index: int) -> "LayerApplicationCache":
         """The entries of one layer application."""
-        if (layer_index, pass_index) not in self._layers:
+        key = layer_index, pass_index
+        if key not in self._layer_applications:
             window = None if layer_index in self.config.global_layers else self.config.sliding_window_size
-            self._layers[layer_index, pass_index] = LayerCache(self.config.max_context_length, window)
-        return self._layers[layer_index, pass_index]
+            self._layer_applications[key] = LayerApplicationCache(self.config.max_context_length, window)
+        return self._layer_applications[key]
 
 
-class LayerCache:
+class LayerApplicationCache:
     """One layer application's keys and values, and the last inputs of its four short convolutions.
 
     A global layer keeps every token's keys and values, in room set aside for the context cap. A local layer keeps

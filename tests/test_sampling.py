@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from tolerances import SAMPLING_MAX_FREQUENCY_DIFF
 
 from scratchference.generation import Sampling, sample
 
@@ -44,7 +45,7 @@ def test_top_p_applies_to_what_top_k_keeps():
 def test_samples_by_probability():
     frequencies = picked(Sampling(), draws=20000)
 
-    assert (frequencies - torch.tensor(PROBABILITIES)).abs().max() < 0.01
+    assert (frequencies - torch.tensor(PROBABILITIES)).abs().max() < SAMPLING_MAX_FREQUENCY_DIFF
 
 
 # At temperature 0.5 the probabilities are squared, then made to sum to 1 again.
@@ -53,7 +54,7 @@ def test_temperature_sharpens_the_probabilities():
 
     frequencies = picked(Sampling(temperature=0.5), draws=20000)
 
-    assert (frequencies - squared / squared.sum()).abs().max() < 0.01
+    assert (frequencies - squared / squared.sum()).abs().max() < SAMPLING_MAX_FREQUENCY_DIFF
 
 
 # At temperature 0.5 the most likely token alone has 0.77 of the probability.

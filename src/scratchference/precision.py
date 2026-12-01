@@ -7,14 +7,23 @@ In the compute precision:
 - the large projections: query, key, value, relative-state, sink, attention-gate and output projections, the dynamic
   short convolutions' tap projections and the message gates' low-rank down projections;
 - the relative-position logits, and attention's two matmuls (queries with keys, probabilities with values);
+- attention's logits, relative-position logits added, up to the softmax;
 - the expert matmuls.
 
 In FP32, as everything the reference keeps there: norms, the softmax with sinks, softcaps, router scoring, L2 clips and
 log scaling, short convolutions, attention residuals and message attention, the message gates, the attention output
-gate, residual adds, expert-output accumulation, and the logits, the unembedding's projection included.
+gate, residual adds, expert-output accumulation, and the logits. The unembedding's projection runs in FP32 too, where
+the reference's follows the compute precision.
 
-Casts follow the reference: an input is cast to a weight's dtype for its matmul and the result is upcast to FP32. Every
-state passed from one operation to the next is FP32.
+Casts follow the reference. An input is cast to a weight's dtype for its matmul and the result is upcast to FP32. States
+passed from one operation to the next are FP32 tensors, but where the reference casts one back to the compute precision,
+its values are `rounded` to it:
+
+- the output of every norm that feeds attention or MoE, of the embedding's norm and of the final one;
+- queries and relative states after their L2 clip;
+- every short convolution's output;
+- the experts' accumulated output;
+- each layer application's output, after the last residual add.
 
 The loader decides a weight's dtype, and the forward pass takes its casts from the weights. Weights named below are
 converted to the compute precision and the other dense weights to FP32. The tensors the checkpoint stores in FP32 (the
@@ -22,6 +31,7 @@ attention-residual and message queries and the router biases) therefore stay in 
 kept as stored and upcast where they are used. Expert weights are kept packed, and decoded to the compute precision.
 """
 
+import torch
 from torch import Tensor
 
 # The weights of one physical layer that follow the compute precision, by the checkpoint's names without the layer's
@@ -46,3 +56,10 @@ COMPUTE_PRECISION_WEIGHTS = frozenset(
 def linear(x: Tensor, weight: Tensor) -> Tensor:
     """`x` times the transpose of `weight` [out, in], computed in the weight's dtype and returned in FP32."""
     return (x.to(weight.dtype) @ weight.T).float()
+
+
+def rounded(x: Tensor, dtype: torch.dtype) -> Tensor:
+    """`x` rounded to `dtype` and returned in FP32, for the places where the reference casts a state to the compute
+    precision between two matmuls.
+    """
+    return x.to(dtype).float()

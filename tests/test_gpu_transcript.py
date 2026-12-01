@@ -1,9 +1,7 @@
-"""The GPU run's transcript: the fixed prompts, and what generating them records. Here on the tiny config, with a
-stand-in for the checkpoint's tokenizer, whose token ids the tiny vocabulary doesn't have.
-"""
+"""The GPU run's transcript: the fixed prompts, and what generating them records. Here on the tiny config."""
 
 import torch
-from tiny import engine_config, prompt
+from tiny import Chat, engine_config, prompt
 
 from gpu_run.transcript import PROMPTS, Prompt, fixed_prompts, tokens_per_second, write_transcript
 from scratchference.generation import Sampling
@@ -11,20 +9,6 @@ from scratchference.loading import load_model
 
 CONFIG = engine_config()
 GREEDY = Sampling(temperature=0)
-
-
-class Chat:
-    """Every conversation encodes as the tiny prompt, and a token reads as its number."""
-
-    def __init__(self):
-        self.asked = []
-
-    def encode_chat(self, messages, reasoning_effort=None):
-        self.asked.append((messages, reasoning_effort))
-        return prompt()[0].tolist()
-
-    def decode(self, token_ids):
-        return "".join(f"[{token_id}]" for token_id in token_ids)
 
 
 # The settings #1's story 47 fixes.

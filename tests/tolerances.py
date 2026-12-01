@@ -12,10 +12,35 @@ MESSAGE_PARITY_MAX_ABS_DIFF = 1e-4
 # on CPU.
 MODEL_PARITY_MAX_ABS_DIFF = 1e-4
 
-# Whole-model logits on the tiny config with the large matmuls in a lower precision, against the FP32 reference.
-# Measured: 0.023 in FP16 and 0.97 in BF16, whose rounding is enough to change which experts a token goes to. The
-# reference's own BF16 run differs from its FP32 one by 0.94.
-LOW_PRECISION_MODEL_MAX_ABS_DIFF = {torch.float16: 0.1, torch.bfloat16: 1.5}
+# Whole-model logits on the tiny config in a lower compute precision, against the FP32 reference. Measured: 0.77 in
+# FP16 and 0.94 in BF16, whose rounding is enough to change which experts a token goes to. The reference's own runs in
+# those precisions differ from its FP32 one by as much: 0.78 and 0.94.
+LOW_PRECISION_MODEL_MAX_ABS_DIFF = 1.5
+
+# Layer parity on the tiny config with the engine and the reference both in FP16, or both in BF16: max absolute
+# difference of a layer application that rounds where the reference rounds, far below the rounding of either precision
+# (about 5e-4 in FP16 near 1). The unembedding of the same final states is held to it too.
+SAME_PRECISION_MAX_ABS_DIFF = 1e-5
+# How many of the 16 layer applications may be further off than that. The engine and the reference add up in FP32 in
+# different orders, and a value within that noise of halfway between two of the lower precision's numbers then rounds
+# the other way. Measured over 20 sets of random weights: up to 4 in FP16 and 1 in BF16. A cast the engine lacks puts 7
+# or more off.
+SAME_PRECISION_MAX_TIE_BREAKS = 5
+# The whole model on the tiny config, in one go or decoded through the cache, with the engine and the reference in the
+# same precision: max absolute logit difference. Measured over 20 sets of random weights: up to 0.065, from such
+# tie-breaks. An embedding left unrounded moves the logits by 0.8.
+SAME_PRECISION_MODEL_MAX_ABS_DIFF = 0.2
+
+# The GPU run's perplexity measurement on the tiny config against the reference's, FP32: max relative difference.
+PERPLEXITY_PARITY_MAX_RELATIVE_DIFF = 1e-4
+
+# The GPU run's layer parity on the tiny config, as relative L2. An engine in FP16 drifts from the FP32 reference by
+# more than the first value and less than the second. A layer with a wrong weight is further off than the third.
+TINY_FP16_RELATIVE_L2_RANGE = (1e-6, 1e-2)
+TINY_WRONG_WEIGHT_MIN_RELATIVE_L2 = 1e-3
+
+# Sampling: max absolute difference between how often a token came up in 20,000 draws and its probability.
+SAMPLING_MAX_FREQUENCY_DIFF = 0.01
 
 # Expert-weight decoding against the reference's decoder and hand-computed values, FP32: max relative difference.
 DECODER_MAX_RELATIVE_DIFF = 1e-6
@@ -24,16 +49,17 @@ DECODER_MAX_RELATIVE_DIFF = 1e-6
 # reference's FP32 layers on the CPU. Largest allowed value of each measurement, over every case. The run gates on
 # them only once the developer has accepted them, by setting the flag below. Until then it records and reports.
 #
-# PROPOSED from the first GPU run, about 3 times the largest value it measured (docs/gpu-runs/):
+# PROPOSED from the GPU run of 2026-12-01, about 3 times the largest value it measured (docs/gpu-runs/):
 #
-# - median position: measured up to 5.7e-4. Plain FP16 rounding, which a mistake in the wiring would dwarf.
-# - whole tensor: measured up to 4.7e-3, and up to 5.0e-4 in the cases where every token kept its experts.
-# - worst position: measured up to 6.1e-2. FP16 rounding sends a few tokens to a different 8th expert than FP32 does,
-#   when the 8th and 9th router scores all but tie. Elsewhere the worst position was 1.3e-3.
+# - median position: measured up to 7.3e-4. Plain FP16 rounding, which a mistake in the wiring would dwarf.
+# - whole tensor: measured up to 7.1e-3, and up to 7.4e-4 in the cases whose worst position stayed within 5e-3.
+# - worst position: measured up to 0.13, and up to 4.5e-3 in those cases. An earlier run, on older casts, traced
+#   positions this far off to FP16 rounding sending a token to a different 8th expert than FP32 does, when the 8th and
+#   9th router scores all but tie. This run didn't repeat that diagnostic.
 REAL_LAYER_PARITY_THRESHOLDS = {
-    "median_position_relative_l2": 2e-3,
-    "relative_l2": 1.5e-2,
-    "worst_position_relative_l2": 0.2,
+    "median_position_relative_l2": 2.5e-3,
+    "relative_l2": 2.2e-2,
+    "worst_position_relative_l2": 0.4,
 }
 REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = False
 
@@ -45,6 +71,6 @@ SCRATCH_BUDGET_GIB = 2.5
 # largest allowed value of each. The run gates on them only once the developer has accepted them, by setting the flag
 # below. Until then it records and reports.
 #
-# PROPOSED from the first full GPU run, about 2% above what it measured, 4.805 and 13.876 (docs/gpu-runs/).
-PERPLEXITY_THRESHOLDS = {"short": 4.9, "long_context": 14.15}
+# PROPOSED from the GPU run of 2026-12-01, about 2% above what it measured, 4.840 and 13.879 (docs/gpu-runs/).
+PERPLEXITY_THRESHOLDS = {"short": 4.94, "long_context": 14.15}
 PERPLEXITY_THRESHOLDS_ACCEPTED = False
