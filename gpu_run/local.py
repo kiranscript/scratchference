@@ -22,9 +22,9 @@ DATASET = "scratchference-working-copy"
 KERNEL, KERNEL_TITLE = "scratchference-gpu-run", "scratchference gpu run"
 ACCELERATOR = "NvidiaTeslaT4"  # Kaggle's name for GPU T4×2
 RESULTS_DIRECTORY = "gpu-runs"
-# A whole run took 2.1 h, and takes about 3 h if the transcript's prompts all run to their limits. With less quota left
-# than this, it could be cut off.
-MINIMUM_GPU_HOURS = 3.0
+# A whole run took 2.1 h, and takes about 3.1 h if the transcript's prompts all run to their limits. With less quota
+# left than this, it could be cut off.
+MINIMUM_GPU_HOURS = 3.5
 DATASET_MINUTES = 15
 # How long the job may wait for a machine, on top of the time it may run.
 QUEUE_HOURS = 1.0
