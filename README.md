@@ -48,9 +48,14 @@ It uploads the working copy, uncommitted changes included, as a private Kaggle d
 
 1. preflights: free disk space, internet access, and FP8 converting correctly on the T4s;
 2. download of the checkpoint at its pinned revision;
-3. layer parity: the engine's FP16 layer applications on [a fixed passage](gpu_run/passages/layer_parity.txt), each against the reference's physical layer in FP32 on the CPU. It gates on the thresholds in [tests/tolerances.py](tests/tolerances.py) only once they are marked accepted. The measurements they were proposed from are in [docs/gpu-runs/](docs/gpu-runs/).
+3. layer parity: the engine's FP16 layer applications on [a fixed passage](gpu_run/passages/layer_parity.txt), each against the reference's physical layer in FP32 on the CPU;
+4. perplexity on a [passage of about 1k tokens](gpu_run/passages/perplexity_short.txt), and on [one of about 12k](gpu_run/passages/perplexity_long.txt) for the positions from 8,192 on;
+5. a smoke test at the context cap: prefill 32,768 tokens, produce the last logits and record each GPU's peak memory. It fails if prefill needs more than 2.5 GiB of scratch memory on a GPU;
+6. the transcript: [the fixed prompts](gpu_run/prompts.json), five greedy at reasoning effort 0.0 and a long one sampled at the template's default effort, written to `transcript.md` with prefill and decode speeds.
 
-You need the [`kaggle` command-line tool](https://github.com/Kaggle/kaggle-cli) (`uv tool install kaggle`), logged in with `kaggle auth login` or an API token in `~/.kaggle/`, and a phone-verified account with GPU quota. `--cpu` rehearses the job in FP32 on a Kaggle machine without a GPU, which uses no quota.
+Every stage fails if a logit is not finite before the softcap. Layer parity and perplexity gate on the thresholds in [tests/tolerances.py](tests/tolerances.py) only once they are marked accepted. The measurements they were proposed from are in [docs/gpu-runs/](docs/gpu-runs/), and the passages' sources in [gpu_run/passages/SOURCES.md](gpu_run/passages/SOURCES.md).
+
+You need the [`kaggle` command-line tool](https://github.com/Kaggle/kaggle-cli) (`uv tool install kaggle`), logged in with `kaggle auth login` or an API token in `~/.kaggle/`, and a phone-verified account with GPU quota. `--cpu` rehearses the job in FP32 on a Kaggle machine without a GPU, which uses no quota. It runs every stage on a little text.
 
 ## Where it runs
 

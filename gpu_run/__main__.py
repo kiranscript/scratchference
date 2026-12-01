@@ -27,7 +27,44 @@ def summary(report: dict) -> str:
         else:
             above = len(parity["above_thresholds"])
             lines.append(f"not gated: no accepted thresholds apply ({above} measurements above the proposed ones)")
-    return "\n".join(lines)
+    return "\n".join(lines + full_model_summary(report))
+
+
+def full_model_summary(report: dict) -> list[str]:
+    """What the stages after layer parity measured, as far as the run got."""
+    lines = []
+    perplexity = report.get("perplexity", {})
+    if perplexity:
+        lines.append("")
+        for passage in ("short", "long_context"):
+            if passage in perplexity:
+                measured = perplexity[passage]
+                lines.append(
+                    f"perplexity, {passage}: {measured['perplexity']:.5g} over {measured['predicted_tokens']} "
+                    f"predictions from position {measured['from_position']}"
+                )
+        if "gated" in perplexity:
+            lines.append("within the accepted thresholds" if perplexity["gated"] else "not gated")
+            lines += [f"above a proposed threshold: {above}" for above in perplexity["above_thresholds"]]
+    if "context_cap" in report:
+        measured = report["context_cap"]
+        lines += ["", f"prefill to {measured['tokens']} tokens, GPU memory in GiB:"]
+        lines += [
+            f"  GPU {gpu}: peak {memory['peak']:g}, of which scratch {memory['scratch']:g}"
+            for gpu, memory in enumerate(measured["gpu_memory"] or [])
+        ]
+    if "tokens_per_second" in report:
+        speeds = [
+            f"{name.replace('_', ' ')} {speed:.3g}" for name, speed in report["tokens_per_second"].items() if speed
+        ]
+        lines += ["", "tokens/s: " + ", ".join(speeds)]
+    if "transcript" in report:
+        lines += ["", "transcript (transcript.md beside the report):"]
+        lines += [
+            f"  {entry['name']}: {entry['new_tokens']} new tokens to the {entry['finish']}"
+            for entry in report["transcript"]
+        ]
+    return lines
 
 
 def main() -> None:

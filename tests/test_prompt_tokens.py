@@ -69,6 +69,13 @@ def test_a_prompt_reads_as_the_template_lays_it_out(chat):
     assert token_ids[:2] == [200002, 200004] and token_ids[-1] == 200010
 
 
+# What the GPU run measures perplexity on: a passage as it is, with no template around it.
+def test_plain_text_encodes_as_transformers_encodes_it(chat, reference_tokenizer):
+    text = CONVERSATIONS["awkward-text"][0]["content"]
+
+    assert chat.encode(text) == reference_tokenizer.encode(text, add_special_tokens=False)
+
+
 def test_the_reasoning_effort_defaults_to_the_templates(chat):
     assert chat.encode_chat(QUESTION) == chat.encode_chat(QUESTION, reasoning_effort=0.9)
     assert "Thinking effort level: 0.9<|end_message|>" in chat.decode(chat.encode_chat(QUESTION))

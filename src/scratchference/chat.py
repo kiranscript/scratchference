@@ -31,7 +31,11 @@ class ChatTokenizer:
         """
         prompt = self._template.render(messages=messages, reasoning_effort=reasoning_effort)
         # The template writes every special token itself.
-        return self._tokenizer.encode(prompt, add_special_tokens=False).ids
+        return self.encode(prompt)
+
+    def encode(self, text: str) -> list[int]:
+        """The token ids of plain text, with no chat template around it."""
+        return self._tokenizer.encode(text, add_special_tokens=False).ids
 
     def decode(self, token_ids: list[int]) -> str:
         """The text of token ids, special tokens included, as they show where thinking and answers start and end."""

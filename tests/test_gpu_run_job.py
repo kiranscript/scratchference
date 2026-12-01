@@ -5,9 +5,21 @@ import tarfile
 
 import pytest
 import torch
+from tiny import engine_config, prompt
 
 from gpu_run import bootstrap
-from gpu_run.job import StageFailed, check_fp8_conversion, exceeded, judge, run_stages
+from gpu_run.job import (
+    Job,
+    Sizes,
+    StageFailed,
+    check_fp8_conversion,
+    exceeded,
+    judge,
+    judge_perplexity,
+    judge_scratch,
+    run_stages,
+)
+from scratchference.loading import load_model
 
 
 def passing(report):
@@ -124,6 +136,104 @@ def test_the_cpu_rehearsal_is_never_gated():
     judge(measured, RESULTS, {"relative_l2": 0.002}, accepted=True, device="cpu")
 
     assert measured["gated"] is False
+
+
+PERPLEXITIES = {"short": {"perplexity": 12.0}, "long_context": {"perplexity": 8.0}}
+
+
+def test_proposed_perplexity_thresholds_are_reported_and_do_not_gate():
+    measured = dict(PERPLEXITIES)
+
+    judge_perplexity(measured, {"short": 11.0, "long_context": 9.0}, accepted=False, device="cuda")
+
+    assert measured["gated"] is False
+    assert measured["above_thresholds"] == ["short: perplexity is 12, above 11"]
+
+
+def test_accepted_perplexity_thresholds_fail_the_run_that_exceeds_them():
+    thresholds = {"short": 13.0, "long_context": 7.5}
+
+    with pytest.raises(StageFailed, match="long_context: perplexity is 8, above 7.5"):
+        judge_perplexity(dict(PERPLEXITIES), thresholds, accepted=True, device="cuda")
+
+    judge_perplexity(dict(PERPLEXITIES), {"short": 13.0, "long_context": 9.0}, accepted=True, device="cuda")
+
+
+# Before the first run there is nothing to hold a run to, and the thresholds say nothing about the FP32 rehearsal.
+@pytest.mark.parametrize("thresholds, device", [(None, "cuda"), ({"short": 1.0, "long_context": 1.0}, "cpu")])
+def test_perplexity_is_not_gated_without_thresholds_or_in_the_rehearsal(thresholds, device):
+    measured = dict(PERPLEXITIES)
+
+    judge_perplexity(measured, thresholds, accepted=True, device=device)
+
+    assert measured["gated"] is False
+
+
+def test_scratch_memory_beyond_the_budget_fails_the_run():
+    judge_scratch({"gpu_memory": [{"scratch": 2.0}, {"scratch": 2.5}]}, budget=2.5)
+    judge_scratch({"gpu_memory": None}, budget=2.5)
+
+    with pytest.raises(StageFailed, match="GPU 1.*2.6 GiB.*2.5 GiB"):
+        judge_scratch({"gpu_memory": [{"scratch": 2.0}, {"scratch": 2.6}]}, budget=2.5)
+
+
+class Chat:
+    """A stand-in for the checkpoint's tokenizer, whose token ids the tiny vocabulary doesn't have."""
+
+    def encode(self, text):
+        return prompt()[0].tolist()
+
+    def encode_chat(self, messages, reasoning_effort=None):
+        return prompt()[0].tolist()
+
+    def decode(self, token_ids):
+        return " ".join(map(str, token_ids))
+
+
+AFTER_LAYER_PARITY = ["perplexity", "context cap", "transcript"]
+
+
+def tiny_job(checkpoint, directory):
+    """The job on the tiny config, on the CPU, with a little text."""
+    sizes = Sizes(short_passage=10, long_passage=12, long_context_from=6, context=24, max_new_tokens=3)
+    job = Job(directory, "cpu", directory / "results.json", sizes)
+    config = engine_config(prefill_chunk_size=5)
+    job.engine = config, load_model(checkpoint, config)
+    job.chat = Chat()
+    return job
+
+
+def test_the_stages_run_in_the_specs_order(tmp_path):
+    job = Job(tmp_path, "cpu", tmp_path / "results.json")
+
+    assert [name for name, _ in job.stages()] == ["preflights", "download", "layer parity", *AFTER_LAYER_PARITY]
+
+
+def test_the_stages_after_layer_parity_record_perplexities_memory_transcript_and_speed(checkpoint, tmp_path):
+    job = tiny_job(checkpoint, tmp_path)
+    stages = [stage for stage in job.stages() if stage[0] in AFTER_LAYER_PARITY]
+
+    assert run_stages(stages, tmp_path / "results.json"), (tmp_path / "results.json").read_text()
+
+    report = json.loads((tmp_path / "results.json").read_text())
+    assert report["perplexity"]["short"]["predicted_tokens"] == 9
+    assert report["perplexity"]["long_context"]["predicted_tokens"] == 5
+    assert report["context_cap"]["tokens"] == 24
+    assert [entry["new_tokens"] <= 3 for entry in report["transcript"]] == [True] * 6
+    assert (tmp_path / "transcript.md").read_text().count("## ") == 6
+    assert set(report["tokens_per_second"]) == {"prefill_at_context_cap", "transcript_prefill", "decode"}
+    assert all(speed > 0 for speed in report["tokens_per_second"].values())
+
+
+@pytest.mark.parametrize("name", AFTER_LAYER_PARITY)
+def test_a_logit_that_is_not_finite_fails_every_stage(checkpoint, tmp_path, name):
+    job = tiny_job(checkpoint, tmp_path)
+    model = job.engine[1]
+    model.unembedding = torch.full_like(model.unembedding, float("inf"))
+
+    assert not run_stages([stage for stage in job.stages() if stage[0] == name], tmp_path / "results.json")
+
+    assert "NonFiniteLogitsError" in json.loads((tmp_path / "results.json").read_text())["message"]
 
 
 def packed_working_copy(directory, run_id):

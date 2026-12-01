@@ -36,3 +36,15 @@ REAL_LAYER_PARITY_THRESHOLDS = {
     "worst_position_relative_l2": 0.2,
 }
 REAL_LAYER_PARITY_THRESHOLDS_ACCEPTED = False
+
+# Scratch memory the GPU run's prefill to the context cap may take on each GPU, beyond the weights and the KV cache,
+# in GiB. `Config.prefill_chunk_size` is chosen to keep within it.
+SCRATCH_BUDGET_GIB = 2.5
+
+# Perplexity of the fixed passages in the GPU run, the long one's over the predictions from position 8,192 on: the
+# largest allowed value of each. The run gates on them only once the developer has accepted them, by setting the flag
+# below. Until then it records and reports.
+#
+# PROPOSED from the first full GPU run, about 2% above what it measured, 4.805 and 13.876 (docs/gpu-runs/).
+PERPLEXITY_THRESHOLDS = {"short": 4.9, "long_context": 14.15}
+PERPLEXITY_THRESHOLDS_ACCEPTED = False

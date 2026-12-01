@@ -1,0 +1,28 @@
+{
+  "greedy": [
+    {
+      "name": "reasoning",
+      "content": "A farmer has chickens and rabbits in one yard. Together they have 35 heads and 94 legs. How many chickens and how many rabbits are there? Explain how you got the answer."
+    },
+    {
+      "name": "coding",
+      "content": "Write a Python function `merge_intervals(intervals)` that takes a list of [start, end] pairs and returns the list with all overlapping or touching intervals merged, sorted by start. Include a short example of calling it."
+    },
+    {
+      "name": "factual recall",
+      "content": "What is the chemical symbol for tungsten, what is its atomic number, and why does its symbol not match its English name?"
+    },
+    {
+      "name": "instruction following",
+      "content": "List exactly five fruits, one per line, in alphabetical order, each in lowercase, with no numbering, no punctuation and no other text."
+    },
+    {
+      "name": "multilingual",
+      "content": "Translate the sentence \"The library opens at nine o'clock, but the reading room is closed on Mondays.\" into French, German, Spanish and Japanese. Label each translation with its language."
+    }
+  ],
+  "long_reasoning": {
+    "name": "long reasoning",
+    "content": "Five people, Ana, Ben, Chloe, Dev and Emil, finished a race with no ties. Use these clues to work out the finishing order from first to last.\n1. Ana finished ahead of Ben, but Ana did not win.\n2. Chloe finished immediately behind Dev.\n3. Exactly one person finished between Ana and Emil.\nShow your reasoning, then check your order against every clue. If more than one order fits the clues, give all of them."
+  }
+}
