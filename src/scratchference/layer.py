@@ -11,7 +11,7 @@ from torch import Tensor
 
 from scratchference.cache import Cache, LayerApplicationCache, check_limits
 from scratchference.config import Config
-from scratchference.interventions import Interventions
+from scratchference.interventions import Interventions, Probe
 from scratchference.loading import PhysicalLayer
 from scratchference.precision import linear, rounded
 
@@ -36,6 +36,7 @@ def forward_layer(
     record_kv: Callable[[Tensor, Tensor], None] | None = None,
     shared_chosen: Tensor | None = None,
     record_chosen: Callable[[Tensor], None] | None = None,
+    probe: Probe | None = None,
 ) -> Tensor:
     """Apply a physical layer once.
 
@@ -65,6 +66,7 @@ def forward_layer(
     # A global layer has separate query, key and value inputs, each with its own norm. A local layer shares one.
     is_global = layer.index in config.global_layers
     norms = ("q_input_norm", "k_input_norm", "v_input_norm") if is_global else ("attn_norm",)
+    attn_names = ("q", "k", "v") if is_global else ("attn",)
     attn_blocks = (
         block_states if interventions is None else interventions.visible_block_states(config, layer.index, block_states)
     )
@@ -72,18 +74,44 @@ def forward_layer(
         inputs = [hidden_states] * len(norms)
     else:
         queries = layer.attn_query.view(len(norms), -1)
-        inputs = [attention_residual(query, attn_blocks, hidden_states) for query in queries]
+        inputs = [
+            attention_residual(
+                query,
+                attn_blocks,
+                hidden_states,
+                on_weights=None if probe is None else partial(probe.on_attention_residual, layer.index, pass_index, name),
+            )
+            for name, query in zip(attn_names, queries)
+        ]
     if not is_global:
         inputs, norms = inputs * 3, norms * 3
     if messages is not None:
         bypass = frozenset() if interventions is None else interventions.bypass_message_gates
         gated = zip(("attn", "k", "v"), inputs, messages.unbind(-2))
         inputs = [
-            x if name in bypass else message_gate(config, weights, name, x, message) for name, x, message in gated
+            x
+            if name in bypass
+            else message_gate(
+                config,
+                weights,
+                name,
+                x,
+                message,
+                on_gate=None if probe is None else partial(probe.on_message_gate, layer.index, pass_index, name),
+            )
+            for name, x, message in gated
         ]
     inputs = [rounded(rms_norm(x, eps) * weights[f"{norm}.weight"], compute) for x, norm in zip(inputs, norms)]
     attention_output = attention(
-        config, layer, *inputs, positions, is_global, entry, shared_kv=shared_kv, record_kv=record_kv
+        config,
+        layer,
+        *inputs,
+        positions,
+        is_global,
+        entry,
+        shared_kv=shared_kv,
+        record_kv=record_kv,
+        on_kv=None if probe is None else partial(probe.on_kv, layer.index, pass_index),
     )
     attention_output = short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn"))
     attention_output = rounded(attention_output, compute)
@@ -95,13 +123,33 @@ def forward_layer(
     mlp_blocks = (
         block_states if interventions is None else interventions.visible_block_states(config, layer.index, block_states)
     )
-    x = attention_residual(layer.mlp_query, mlp_blocks, residual)
+    x = attention_residual(
+        layer.mlp_query,
+        mlp_blocks,
+        residual,
+        on_weights=None if probe is None else partial(probe.on_attention_residual, layer.index, pass_index, "mlp"),
+    )
     if messages is not None and (interventions is None or "mlp" not in interventions.bypass_message_gates):
-        x = message_gate(config, weights, "mlp", x, messages[..., 3, :])
+        x = message_gate(
+            config,
+            weights,
+            "mlp",
+            x,
+            messages[..., 3, :],
+            on_gate=None if probe is None else partial(probe.on_message_gate, layer.index, pass_index, "mlp"),
+        )
     x = rounded(rms_norm(x, eps) * weights["mlp_norm.weight"], compute)
     top_k = None if interventions is None else interventions.top_k_for(config, layer.index, pass_index)
     mlp_output = short_conv(
-        moe(config, layer, x, top_k=top_k, shared_chosen=shared_chosen, record_chosen=record_chosen),
+        moe(
+            config,
+            layer,
+            x,
+            top_k=top_k,
+            shared_chosen=shared_chosen,
+            record_chosen=record_chosen,
+            on_routing=None if probe is None else partial(probe.on_moe_routing, layer.index, pass_index),
+        ),
         weights["mlp_sconv.weight"],
         preceding(entry, "mlp"),
     )
@@ -189,14 +237,28 @@ def dynamic_short_conv(
     return (convolved + x) / math.sqrt(2 * taps + 1)
 
 
-def attention_residual(query: Tensor, block_states: Tensor, partial: Tensor) -> Tensor:
+def attention_residual(
+    query: Tensor,
+    block_states: Tensor,
+    partial: Tensor,
+    on_weights: Callable[[Tensor], None] | None = None,
+) -> Tensor:
     """At each position, a learned query attends over the block states plus the current partial state."""
     states = rms_norm(torch.cat([block_states, partial.unsqueeze(-2)], dim=-2), ATTENTION_RESIDUAL_EPS)
     attention = torch.softmax(states @ query / math.sqrt(query.shape[-1]), dim=-1)
+    if on_weights is not None:
+        on_weights(attention)
     return (attention.unsqueeze(-1) * states).sum(-2)
 
 
-def message_gate(config: Config, weights: dict[str, Tensor], name: str, x: Tensor, message: Tensor) -> Tensor:
+def message_gate(
+    config: Config,
+    weights: dict[str, Tensor],
+    name: str,
+    x: Tensor,
+    message: Tensor,
+    on_gate: Callable[[Tensor, Tensor, Tensor, Tensor], None] | None = None,
+) -> Tensor:
     """Mix a message into one of a loop layer's inputs: forget some of the input and gain some of the message.
 
     `name` is the input's in the checkpoint, where the query's is `attn`. All of a physical layer's passes share it.
@@ -206,6 +268,8 @@ def message_gate(config: Config, weights: dict[str, Tensor], name: str, x: Tenso
     low_rank = linear(gate_input, weights[f"controllers.{name}.down_weight"])
     forget = torch.tanh(linear(low_rank, weights[f"controllers.{name}.forget_weight"]))
     gain = torch.tanh(linear(low_rank, weights[f"controllers.{name}.gain_weight"]))
+    if on_gate is not None:
+        on_gate(x, message, forget, gain)
     return (1 - forget) * x + gain * message
 
 
@@ -220,6 +284,7 @@ def attention(
     entry: LayerApplicationCache | None = None,
     shared_kv: tuple[Tensor, Tensor] | None = None,
     record_kv: Callable[[Tensor, Tensor], None] | None = None,
+    on_kv: Callable[[Tensor, Tensor], None] | None = None,
 ) -> Tensor:
     """Causal attention with relative-position logits, an attention sink and a gated output.
 
@@ -228,7 +293,7 @@ def attention(
     value is computed from `query_input`. With a cache `entry`, the tokens also attend to the earlier ones kept there.
     """
     batch, length, _ = query_input.shape
-    heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
+    heads = config.num_attention_heads
     weights, compute = layer.weights, layer.compute_dtype
 
     def project(name: str, x: Tensor = query_input) -> Tensor:
@@ -258,6 +323,8 @@ def attention(
         v = rms_norm(v, config.rms_norm_eps).transpose(1, 2)
         # Rounded before they are cached, as that is the precision attention multiplies them in.
         k, v = k.to(compute), v.to(compute)
+        if on_kv is not None:
+            on_kv(k, v)
         if entry is not None:
             k, v = entry.extend_keys_values(k, v)
         if record_kv is not None:
@@ -334,6 +401,7 @@ def moe(
     top_k: int | None = None,
     shared_chosen: Tensor | None = None,
     record_chosen: Callable[[Tensor], None] | None = None,
+    on_routing: Callable[[Tensor, Tensor, int], None] | None = None,
 ) -> Tensor:
     """Each token goes to its top experts. Their outputs are mixed by the router scores."""
     tokens = x.reshape(-1, x.shape[-1])
@@ -350,6 +418,8 @@ def moe(
         record_chosen(chosen)
     mix = scores.gather(1, chosen)
     mix = mix / (mix.sum(-1, keepdim=True) + 1e-20) * config.route_scale
+    if on_routing is not None:
+        on_routing(chosen, mix, scores.shape[-1])
 
     output = torch.zeros_like(tokens)
     for expert in chosen.unique().tolist():

@@ -1,7 +1,7 @@
 """Surgical interventions inside the loop for ablation and routing studies."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol
 
 from torch import Tensor
 
@@ -137,3 +137,29 @@ class Interventions:
             prelude_blocks = config.loop_layer_index_start // config.n_layers_per_attn_res_block
             return block_states[..., prelude_blocks:, :]
         return block_states[..., -1:, :]
+
+
+class Probe(Protocol):
+    """Read-only diagnostic probe for loop layer applications.
+
+    Implementations must not mutate the tensors they receive and should avoid retaining GPU tensors across layers.
+    """
+
+    def on_attention_residual(self, layer_index: int, pass_index: int, name: str, weights: Tensor) -> None: ...
+
+    def on_message_gate(
+        self,
+        layer_index: int,
+        pass_index: int,
+        channel: str,
+        x: Tensor,
+        message: Tensor,
+        forget: Tensor,
+        gain: Tensor,
+    ) -> None: ...
+
+    def on_kv(self, layer_index: int, pass_index: int, k: Tensor, v: Tensor) -> None: ...
+
+    def on_moe_routing(
+        self, layer_index: int, pass_index: int, chosen: Tensor, weights: Tensor, num_experts: int
+    ) -> None: ...
