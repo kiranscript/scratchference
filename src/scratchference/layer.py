@@ -69,11 +69,8 @@ def forward_layer(
     attention_output = rounded(short_conv(attention_output, weights["attn_sconv.weight"], entry, "attn"), compute)
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
-    if opens_block(config, layer.index):
-        block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
-        residual = attention_output
-    else:
-        residual = hidden_states + attention_output
+    block_states = block_states_after(config, layer.index, block_states, hidden_states)
+    residual = attention_output if opens_block(config, layer.index) else hidden_states + attention_output
 
     x = attention_residual(layer.mlp_query, block_states, residual)
     if messages is not None:
@@ -86,6 +83,15 @@ def forward_layer(
 def opens_block(config: Config, layer_index: int) -> bool:
     """Whether a physical layer is the first of its block, so that its input is saved as a block state."""
     return layer_index % config.n_layers_per_attn_res_block == 0
+
+
+def block_states_after(config: Config, layer_index: int, block_states: Tensor, hidden_states: Tensor) -> Tensor:
+    """The block states a physical layer leaves behind: those it received, plus its input `hidden_states` if it opens a
+    block.
+    """
+    if not opens_block(config, layer_index):
+        return block_states
+    return torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
 
 
 def loop_messages(config: Config, layer: PhysicalLayer, block_states: Tensor, final_state: Tensor) -> Tensor:

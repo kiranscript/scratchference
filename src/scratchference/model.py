@@ -8,7 +8,14 @@ from torch import Tensor
 
 from scratchference.cache import Cache, check_limits
 from scratchference.config import Config
-from scratchference.layer import attention_residual, forward_layer, loop_messages, opens_block, rms_norm, softcap
+from scratchference.layer import (
+    attention_residual,
+    block_states_after,
+    forward_layer,
+    loop_messages,
+    rms_norm,
+    softcap,
+)
 from scratchference.loading import Model, PhysicalLayer
 from scratchference.precision import linear, rounded
 
@@ -81,8 +88,7 @@ def forward_model(
                         layer.index, pass_index, hidden_states, block_states, messages, positions, output
                     )
                 )
-            if opens_block(config, layer.index):
-                block_states = torch.cat([block_states, hidden_states.unsqueeze(-2)], dim=-2)
+            block_states = block_states_after(config, layer.index, block_states, hidden_states)
             hidden_states = output
         return States(hidden_states, block_states)
 
