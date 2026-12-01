@@ -1,5 +1,6 @@
 """The GPU run's job, as far as it can be tried without a GPU: its stages, preflights, thresholds and entry script."""
 
+import dataclasses
 import json
 import tarfile
 
@@ -221,7 +222,13 @@ def test_the_stages_after_layer_parity_record_perplexities_memory_transcript_and
     assert report["context_cap"]["tokens"] == 24
     assert [entry["new_tokens"] <= 3 for entry in report["transcript"]] == [True] * 6
     assert (tmp_path / "transcript.md").read_text().count("## ") == 6
-    assert set(report["tokens_per_second"]) == {"prefill_at_context_cap", "transcript_prefill", "decode"}
+    assert set(report["tokens_per_second"]) == {
+        "prefill_perplexity_short",
+        "prefill_perplexity_long_context",
+        "prefill_at_context_cap",
+        "transcript_prefill",
+        "decode",
+    }
     assert all(speed > 0 for speed in report["tokens_per_second"].values())
 
 
@@ -234,6 +241,44 @@ def test_a_logit_that_is_not_finite_fails_every_stage(checkpoint, tmp_path, name
     assert not run_stages([stage for stage in job.stages() if stage[0] == name], tmp_path / "results.json")
 
     assert "NonFiniteLogitsError" in json.loads((tmp_path / "results.json").read_text())["message"]
+
+
+# The long reasoning prompt is last, and by far the longest: what the others measured must outlive it, whether it fails
+# or the job is stopped in the middle of it.
+@pytest.mark.parametrize("stop", [RuntimeError, KeyboardInterrupt], ids=["it-fails", "the-job-is-stopped"])
+def test_the_speeds_of_the_finished_prompts_are_kept_if_the_long_one_never_finishes(checkpoint, tmp_path, stop):
+    class StopsAtTheLongPrompt(Chat):
+        def encode_chat(self, messages, reasoning_effort=None):
+            # The one prompt that leaves the reasoning effort to the template.
+            if reasoning_effort is None:
+                raise stop("out of time")
+            return super().encode_chat(messages, reasoning_effort)
+
+    job = tiny_job(checkpoint, tmp_path)
+    job.chat = StopsAtTheLongPrompt()
+    stages = [stage for stage in job.stages() if stage[0] == "transcript"]
+
+    if stop is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            run_stages(stages, tmp_path / "results.json")
+    else:
+        assert not run_stages(stages, tmp_path / "results.json")
+
+    report = json.loads((tmp_path / "results.json").read_text())
+    assert [entry["name"] for entry in report["transcript"]][-1] == "multilingual"
+    assert report["tokens_per_second"]["transcript_prefill"] > 0
+    assert report["tokens_per_second"]["decode"] > 0
+
+
+# Here the long passage ends before the position its perplexity counts from, so the stage fails on it.
+def test_a_run_stopped_in_perplexity_keeps_the_prefill_speed_it_measured(checkpoint, tmp_path):
+    job = tiny_job(checkpoint, tmp_path)
+    job.sizes = dataclasses.replace(job.sizes, long_context_from=100)
+
+    assert not run_stages([stage for stage in job.stages() if stage[0] == "perplexity"], tmp_path / "results.json")
+
+    report = json.loads((tmp_path / "results.json").read_text())
+    assert report["tokens_per_second"]["prefill_perplexity_short"] > 0
 
 
 def packed_working_copy(directory, run_id):

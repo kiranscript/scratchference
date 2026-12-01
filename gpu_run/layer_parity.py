@@ -45,14 +45,18 @@ def measure_layer_parity(
     token_ids: Tensor,
     cases: list[Case],
     log: Callable[[str], None] = print,
+    engine_ran: Callable[[float], None] = lambda seconds: None,
 ) -> list[dict]:
     """How far the engine's `cases` are from the reference's, on `token_ids` [1, sequence]. One result per case.
 
-    `checkpoint` is the single file that `model` was loaded from.
+    `checkpoint` is the single file that `model` was loaded from. `engine_ran` is told how many seconds the engine took
+    over the tokens, before the reference runs.
     """
     started = time.monotonic()
     applications = capture(config, model, token_ids, cases)
-    log(f"the engine ran the passage in {time.monotonic() - started:.0f} s")
+    seconds = time.monotonic() - started
+    log(f"the engine ran the passage in {seconds:.0f} s")
+    engine_ran(seconds)
     results = {}
     for layer_index in dict.fromkeys(case.layer_index for case in cases):
         started = time.monotonic()

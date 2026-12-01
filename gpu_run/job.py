@@ -1,7 +1,8 @@
 """The job, inside the installed project on Kaggle: its stages in order, stopping at the first failure.
 
 `bootstrap.py` has already checked disk space and internet access, installed the project and begun the report. The
-report is rewritten after every stage, so that it says how far a run got however it ends.
+report is rewritten after every stage, and whenever a speed is measured, so that it says how far a run got however it
+ends.
 """
 
 import argparse
@@ -84,13 +85,17 @@ def run_stages(stages: list[Stage], results: Path) -> bool:
             report.update(status="failed", failed_stage=name, message=message)
         record["seconds"] = round(time.monotonic() - started, 1)
         report["stages"].append(record)
-        results.write_text(json.dumps(report, indent=2))
+        write_report(report, results)
         print(f"== {name} {record['status']} in {record['seconds']} s", flush=True)
         if record["status"] == "failed":
             return False
     report["status"] = "passed"
-    results.write_text(json.dumps(report, indent=2))
+    write_report(report, results)
     return True
+
+
+def write_report(report: dict, results: Path) -> None:
+    results.write_text(json.dumps(report, indent=2))
 
 
 def check_fp8_conversion(device: str) -> None:
@@ -174,6 +179,11 @@ class Job:
         self.results = results
         self.sizes = sizes
         self.pin = json.loads(CHECKPOINT_PIN.read_text())
+
+    def record_speeds(self, report: dict, **speeds: float | None) -> None:
+        """Keep speeds in tokens/s, and write the report at once, so that they outlast a stage that never finishes."""
+        report.setdefault("tokens_per_second", {}).update(speeds)
+        write_report(report, self.results)
 
     def stages(self) -> list[Stage]:
         return [
@@ -271,7 +281,13 @@ class Job:
         }
         started = time.monotonic()
         measured["cases"] = measure_layer_parity(
-            config, model, checkpoint, reference_config, token_ids, [Case(*case) for case in LAYER_PARITY_CASES]
+            config,
+            model,
+            checkpoint,
+            reference_config,
+            token_ids,
+            [Case(*case) for case in LAYER_PARITY_CASES],
+            engine_ran=lambda seconds: self.record_speeds(report, prefill_layer_parity=token_ids.shape[1] / seconds),
         )
         measured["seconds"] = round(time.monotonic() - started, 1)
         measured["gpu_memory_peak_gib"] = gpu_memory_gib(self.device, torch.cuda.max_memory_allocated)
@@ -291,6 +307,7 @@ class Job:
         for name, passage, limit, from_position in passages:
             token_ids = self.chat.encode(passage.read_text(encoding="utf-8"))[:limit]
             measured[name] = {"passage": passage.name} | measure_perplexity(config, model, token_ids, from_position)
+            self.record_speeds(report, **{f"prefill_perplexity_{name}": measured[name]["tokens_per_second"]})
             print(f"{name}: perplexity {measured[name]['perplexity']:.4g}", flush=True)
         tolerances = load_tolerances()
         thresholds = tolerances.PERPLEXITY_THRESHOLDS
@@ -304,7 +321,7 @@ class Job:
         # The long passage, over and over: real text, so that tokens go to experts as they usually would.
         text_ids = self.chat.encode(LONG_PASSAGE.read_text(encoding="utf-8"))
         measured = report["context_cap"] = prefill_to_cap(config, model, text_ids)
-        report.setdefault("tokens_per_second", {})["prefill_at_context_cap"] = measured["tokens_per_second"]
+        self.record_speeds(report, prefill_at_context_cap=measured["tokens_per_second"])
         print(f"{measured['tokens']} tokens in {measured['seconds']} s, GPU memory {measured['gpu_memory']}")
         measured["scratch_budget_gib"] = load_tolerances().SCRATCH_BUDGET_GIB
         judge_scratch(measured, measured["scratch_budget_gib"])
@@ -317,11 +334,13 @@ class Job:
         if self.sizes.max_new_tokens is not None:
             prompts = [dataclasses.replace(p, max_new_tokens=self.sizes.max_new_tokens) for p in prompts]
         path = self.results.parent / "transcript.md"
-        report["transcript"] = write_transcript(config, model, self.chat, prompts, path)
-        speed = tokens_per_second(report["transcript"])
-        report.setdefault("tokens_per_second", {}).update(
-            transcript_prefill=speed["prefill"], decode=speed["decode"]
-        )
+
+        def finished(entries: list[dict]) -> None:
+            report["transcript"] = entries
+            speed = tokens_per_second(entries)
+            self.record_speeds(report, transcript_prefill=speed["prefill"], decode=speed["decode"])
+
+        write_transcript(config, model, self.chat, prompts, path, record=finished)
 
 
 def check_configs_agree(config, reference_config) -> None:

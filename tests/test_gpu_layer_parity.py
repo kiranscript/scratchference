@@ -65,6 +65,20 @@ def test_a_wrong_weight_shows_up_in_its_layer_alone(tiny):
         assert wrong == [(2, 0), (2, 2)], metric
 
 
+# The GPU run records the engine's speed on the passage even if the comparison that follows never finishes.
+def test_the_engines_time_on_the_passage_is_told_before_the_reference_is_loaded(tiny, tmp_path):
+    reference_config, checkpoint = tiny
+    model = load_model(checkpoint, CONFIG)
+    seconds = []
+
+    with pytest.raises(FileNotFoundError):
+        measure_layer_parity(
+            CONFIG, model, tmp_path / "gone", reference_config, prompt(), CASES, engine_ran=seconds.append
+        )
+
+    assert len(seconds) == 1 and seconds[0] > 0
+
+
 def test_a_case_the_model_never_runs_is_an_error(tiny):
     with pytest.raises(ValueError, match="layer 0 on pass 1"):
         measure(tiny, cases=[Case(0, 1)])

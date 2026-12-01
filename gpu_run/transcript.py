@@ -48,10 +48,17 @@ def fixed_prompts(path: Path) -> list[Prompt]:
 
 
 def write_transcript(
-    config: Config, model: Model, chat, prompts: list[Prompt], path: Path, log: Callable[[str], None] = print
+    config: Config,
+    model: Model,
+    chat,
+    prompts: list[Prompt],
+    path: Path,
+    log: Callable[[str], None] = print,
+    record: Callable[[list[dict]], None] = lambda entries: None,
 ) -> list[dict]:
     """Generate every prompt and write what came out to `path`, which is rewritten after each, so that a run that is
-    cut off keeps what it had. Returns one record per prompt. `chat` is a `ChatTokenizer`.
+    cut off keeps what it had. `record` is given the entries so far after each, too. Returns one entry per prompt.
+    `chat` is a `ChatTokenizer`.
     """
     entries = []
     for prompt in prompts:
@@ -74,6 +81,7 @@ def write_transcript(
             }
         )
         path.write_text(markdown(entries), encoding="utf-8")
+        record(entries)
         entry = entries[-1]
         log(
             f"{prompt.name}: {entry['new_tokens']} new tokens to the {entry['finish']}, prefill "
