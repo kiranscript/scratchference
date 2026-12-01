@@ -35,8 +35,8 @@ DECODE_SAME_PRECISION_MAX_ABS_DIFF = 0.05
 # The GPU run's perplexity measurement on the tiny config against the reference's, FP32: max relative difference.
 PERPLEXITY_PARITY_MAX_RELATIVE_DIFF = 1e-4
 
-# The GPU run's layer parity on the tiny config, as relative L2. An engine in FP16 drifts from the FP32 reference by more
-# than the first value and less than the second. A layer with a wrong weight is further off than the third.
+# The GPU run's layer parity on the tiny config, as relative L2. An engine in FP16 drifts from the FP32 reference by
+# more than the first value and less than the second. A layer with a wrong weight is further off than the third.
 TINY_FP16_RELATIVE_L2_RANGE = (1e-6, 1e-2)
 TINY_WRONG_WEIGHT_MIN_RELATIVE_L2 = 1e-3
 

@@ -70,8 +70,9 @@ def forward_layer(
         gated = zip(("attn", "k", "v"), inputs, messages.unbind(-2))
         inputs = [message_gate(config, weights, name, x, message) for name, x, message in gated]
     inputs = [rounded(rms_norm(x, eps) * weights[f"{norm}.weight"], compute) for x, norm in zip(inputs, norms)]
-    attention_output = attention(config, weights, *inputs, positions, is_global, entry)
-    attention_output = rounded(short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn")), compute)
+    attention_output = attention(config, layer, *inputs, positions, is_global, entry)
+    attention_output = short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn"))
+    attention_output = rounded(attention_output, compute)
 
     # A layer that opens a block saves its input as a block state instead of adding it to the attention output.
     block_states = block_states_after(config, layer.index, block_states, hidden_states)
@@ -188,7 +189,7 @@ def message_gate(config: Config, weights: dict[str, Tensor], name: str, x: Tenso
 
 def attention(
     config: Config,
-    weights: dict[str, Tensor],
+    layer: PhysicalLayer,
     query_input: Tensor,
     key_input: Tensor,
     value_input: Tensor,
@@ -204,7 +205,7 @@ def attention(
     """
     batch, length, _ = query_input.shape
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
-    compute = weights["attn.wq_du.weight"].dtype
+    weights, compute = layer.weights, layer.compute_dtype
 
     def project(name: str, x: Tensor = query_input) -> Tensor:
         return linear(x, weights[f"attn.{name}.weight"])

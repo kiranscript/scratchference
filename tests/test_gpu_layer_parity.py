@@ -62,7 +62,8 @@ def test_a_wrong_weight_shows_up_in_its_layer_alone(tiny):
     results = measure(tiny, change=swap_two_projections)
 
     for metric in ("relative_l2", "median_position_relative_l2"):
-        wrong = [(result["layer"], result["pass"]) for result in results if result[metric] > TINY_WRONG_WEIGHT_MIN_RELATIVE_L2]
+        far = [result for result in results if result[metric] > TINY_WRONG_WEIGHT_MIN_RELATIVE_L2]
+        wrong = [(result["layer"], result["pass"]) for result in far]
         assert wrong == [(2, 0), (2, 2)], metric
 
 
