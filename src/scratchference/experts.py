@@ -3,7 +3,7 @@
 The checkpoint also declares activation quantization. Like the reference, the engine ignores it.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 from torch import Tensor
@@ -18,7 +18,7 @@ class PlainWeight:
 
     weight: Tensor
 
-    def decode(self, experts: list[int]) -> Tensor:
+    def decode(self, experts: list[int] | Tensor) -> Tensor:
         return self.weight[experts]
 
 
@@ -30,11 +30,14 @@ class NVFP4Weight:
     scale: Tensor  # [experts, rows, columns / 16] FP8 E4M3
     amax: Tensor  # [experts]
     outer_scale_denominator: Tensor  # [1]
+    _e2m1: Tensor | None = field(default=None, init=False, repr=False)
 
-    def decode(self, experts: list[int]) -> Tensor:
+    def decode(self, experts: list[int] | Tensor) -> Tensor:
         packed = self.weight[experts]
         codes = torch.stack([packed & 0xF, packed >> 4], dim=-1).flatten(-2)
-        values = torch.tensor(E2M1_VALUES, device=packed.device)[codes.long()]
+        if self._e2m1 is None or self._e2m1.device != packed.device:
+            self._e2m1 = torch.tensor(E2M1_VALUES, device=packed.device)
+        values = self._e2m1[codes.long()]
         values = values.unflatten(-1, (-1, 16)) * self.scale[experts].float().unsqueeze(-1)
         factor = self.amax[experts].float() / self.outer_scale_denominator.float()
         return values.flatten(-2) * factor[:, None, None]
@@ -50,7 +53,7 @@ class MXFP8Weight:
     weight: Tensor  # [experts, rows, columns] FP8 E4M3
     scale: Tensor  # [experts, rows, columns / 32] bytes
 
-    def decode(self, experts: list[int]) -> Tensor:
+    def decode(self, experts: list[int] | Tensor) -> Tensor:
         values = self.weight[experts].float().unflatten(-1, (-1, 32))
         # To float before subtracting, as the stored bytes are unsigned.
         scale = torch.exp2(self.scale[experts].float() - 127)
@@ -79,8 +82,10 @@ class Experts:
         w13 = _take_weight(weights, "mlp.experts.w13_weight")
         return cls(w13, _take_weight(weights, "mlp.experts.w2_weight"), dtype)
 
-    def float_weights(self, experts: list[int]) -> tuple[Tensor, Tensor, Tensor]:
+    def float_weights(self, experts: list[int] | Tensor) -> tuple[Tensor, Tensor, Tensor]:
         """Gate and up [chosen, intermediate, hidden] and down [chosen, hidden, intermediate] weights."""
+        if not isinstance(experts, Tensor) and self.w13.weight.device.type == "cuda":
+            experts = torch.tensor(experts, dtype=torch.long, device=self.w13.weight.device)
         w13 = self.w13.decode(experts).to(self.dtype)
         return w13[:, 0::2], w13[:, 1::2], self.w2.decode(experts).to(self.dtype)
 

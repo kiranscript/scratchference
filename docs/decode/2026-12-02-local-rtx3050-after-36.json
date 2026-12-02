@@ -1,0 +1,68 @@
+{
+  "environment": {
+    "python": "3.12.3",
+    "torch": "2.14.1+cu126",
+    "cuda": "12.6",
+    "triton": "3.8.0",
+    "device": "NVIDIA GeForce RTX 3050 A Laptop GPU",
+    "platform": "6.6.87.2-microsoft-standard-WSL2"
+  },
+  "moe": {
+    "nvfp4": {
+      "wall_ms": 29.005,
+      "gpu_kernels": 57,
+      "host_syncs": 0,
+      "d2h_reads": 0,
+      "gpu_busy_ms": 28.79
+    },
+    "mxfp8": {
+      "wall_ms": 142.566,
+      "gpu_kernels": 47,
+      "host_syncs": 0,
+      "d2h_reads": 0,
+      "gpu_busy_ms": 141.129
+    },
+    "packed_read": {
+      "wall_ms": 3.4,
+      "gpu_kernels": 19,
+      "host_syncs": 0,
+      "d2h_reads": 0,
+      "gpu_busy_ms": 3.494
+    },
+    "packed_bytes_mb": 35.83,
+    "copy_bandwidth_gb_s": 84.3
+  },
+  "dense_layer": {
+    "local": {
+      "wall_ms": 4.702,
+      "gpu_kernels": 177,
+      "host_syncs": 0,
+      "d2h_reads": 0,
+      "gpu_busy_ms": 0.785
+    },
+    "global": {
+      "wall_ms": 5.463,
+      "gpu_kernels": 223,
+      "host_syncs": 0,
+      "d2h_reads": 0,
+      "gpu_busy_ms": 0.908
+    }
+  },
+  "unembed": {
+    "wall_ms": 45.715,
+    "gpu_kernels": 45,
+    "host_syncs": 1,
+    "d2h_reads": 2,
+    "gpu_busy_ms": 43.426
+  },
+  "tiny_step": {
+    "step": {
+      "wall_ms": 466.414,
+      "gpu_kernels": 14631,
+      "host_syncs": 1,
+      "d2h_reads": 0,
+      "gpu_busy_ms": 18.227
+    },
+    "generate_decode_ms": 443.201
+  }
+}

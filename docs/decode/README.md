@@ -1,5 +1,6 @@
-# Decode benchmark (#34)
+# Decode benchmark (#34, #36)
 
 - Report (tables & charts): [index.html](index.html)
-- Local RTX 3050 "before" JSON: [2026-12-02-local-rtx3050-before.json](2026-12-02-local-rtx3050-before.json)
-- 2×T4 baseline: **pending** — run `uv run python -m gpu_run --study decode`.
+- Local RTX 3050 "before" JSON (#34): [2026-12-02-local-rtx3050-before.json](2026-12-02-local-rtx3050-before.json)
+- Local RTX 3050 "after #36" JSON: [2026-12-02-local-rtx3050-after-36.json](2026-12-02-local-rtx3050-after-36.json)
+- 2×T4 baseline & after: **pending** — run `uv run python -m gpu_run --study decode`.

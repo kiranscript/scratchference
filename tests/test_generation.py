@@ -116,3 +116,22 @@ def test_generation_times_prefill_and_decode(model):
 
     assert several.prefill_seconds > 0 and several.decode_seconds > 0
     assert one.prefill_seconds > 0 and one.decode_seconds == 0
+
+
+@pytest.mark.parametrize("sampling", [GREEDY, Sampling(temperature=1.0)], ids=["greedy", "sampled"])
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_decode_step_raises_non_finite_logits_error_before_softcap(checkpoint, sampling, value):
+    from scratchference.cache import Cache
+    from scratchference.generation import decode_step
+    from scratchference.model import NonFiniteLogitsError, prefill
+
+    config = engine_config()
+    model = load_model(checkpoint, config)
+    cache = Cache(config)
+    prefill(config, model, prompt(), cache)
+    model.unembedding = model.unembedding.clone()
+    model.unembedding[3] = value
+    token_buf = torch.empty((1, 1), dtype=torch.long)
+
+    with pytest.raises(NonFiniteLogitsError, match="not all finite"):
+        decode_step(config, model, cache, token_buf, prompt_ids()[-1], sampling)
