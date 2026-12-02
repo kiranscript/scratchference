@@ -380,9 +380,17 @@ class Job:
         ]
         for name, passage, limit, from_position in passages:
             token_ids = self.chat.encode(passage.read_text(encoding="utf-8"))[:limit]
-            measured[name] = {"passage": passage.name} | measure_perplexity(config, model, token_ids, from_position)
+            measured[name] = {"passage": passage.name} | measure_perplexity(
+                config, model, token_ids, from_position, compare_fp32_unembed=(name == "short")
+            )
             self.record_speeds(report, **{f"prefill_perplexity_{name}": measured[name]["tokens_per_second"]})
             print(f"{name}: perplexity {measured[name]['perplexity']:.4g}", flush=True)
+            if (diff := measured[name].get("unembedding_fp32_diff")) is not None:
+                print(
+                    f"{name} unembed vs FP32: max_abs={diff['max_abs_difference']:.4g}, "
+                    f"mean_abs={diff['mean_abs_difference']:.4g}, top1={diff['top1_agreement']:.3f}",
+                    flush=True,
+                )
         tolerances = load_tolerances()
         thresholds = tolerances.PERPLEXITY_THRESHOLDS
         judge_perplexity(measured, thresholds, tolerances.PERPLEXITY_THRESHOLDS_ACCEPTED, self.on_gpu)

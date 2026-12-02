@@ -64,6 +64,17 @@ def test_the_model_fails_if_a_logit_is_not_finite_before_the_softcap(checkpoint,
         forward_model(config, model, prompt())
 
 
+def test_unembed_fails_when_fp16_projection_overflows_before_the_softcap(stored_precision_checkpoint):
+    config = engine_config()
+    model = load_model(stored_precision_checkpoint, config, Placement(compute_dtype=torch.float16))
+    model.norm = torch.ones_like(model.norm)
+    model.unembedding = torch.full_like(model.unembedding, 3000.0)
+    states = torch.ones(1, 2, config.hidden_size)
+
+    with pytest.raises(NonFiniteLogitsError):
+        unembed(config, model, states)
+
+
 # The T4 split (story 27) in small. "meta" stands in for the second device: it holds no values, but shows where a
 # weight was put.
 def test_the_split_puts_each_physical_layer_on_its_device(checkpoint):
@@ -99,7 +110,22 @@ def test_only_matmul_weights_follow_the_compute_precision(stored_precision_check
         assert global_layer.weights[name].dtype == torch.float32, name
     for query in [global_layer.attn_query, global_layer.mlp_query, global_layer.message_queries, model.output_query]:
         assert query.dtype == torch.float32
+    assert model.unembedding.dtype == torch.float16
     assert {weight.dtype for weight in global_layer.experts.float_weights([0])} == {torch.float16}
+
+
+def test_loading_fails_if_the_unembedding_overflows_the_compute_precision(stored_precision_checkpoint, tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    tensors = load_file(stored_precision_checkpoint)
+    tensors["model.llm.unembed.weight"] = tensors["model.llm.unembed.weight"].clone()
+    # Finite in BF16, above FP16's 65504 finite range.
+    tensors["model.llm.unembed.weight"][0, 0] = 65536.0
+    bad_checkpoint = tmp_path / "model.safetensors"
+    save_file(tensors, bad_checkpoint, metadata={"format": "pt"})
+
+    with pytest.raises(ValueError, match="unembedding"):
+        load_model(bad_checkpoint, engine_config(), Placement(compute_dtype=torch.float16))
 
 
 # The cache keeps keys and values in the compute precision, which is what makes a long context fit.
@@ -154,16 +180,7 @@ def test_layer_parity_with_the_reference_in_the_same_precision(reference_in_low_
     assert len(off) <= SAME_PRECISION_MAX_TIE_BREAKS, f"(layer, pass) cases away from the reference: {off}"
 
 
-def logits_from_the_references_states(reference):
-    """The reference's final states in its own precision, through its unembedding and softcap in FP32, which is how the
-    engine unembeds whatever the compute precision.
-    """
-    with torch.no_grad():
-        states = reference.model(prompt(), use_cache=False).last_hidden_state
-        return reference.logit_softcap(states.float() @ reference.lm_head.weight.float().T)
-
-
-# The final norm's output is rounded too, though the unembedding that takes it runs in FP32.
+# The final norm's output is rounded, and the unembedding's projection follows the compute precision.
 def test_the_unembedding_rounds_the_final_norms_output_as_the_reference_does(
     reference_in_low_precision, stored_precision_checkpoint
 ):
@@ -174,7 +191,7 @@ def test_the_unembedding_rounds_the_final_norms_output_as_the_reference_does(
     states = torch.randn(1, 5, config.hidden_size, generator=torch.Generator().manual_seed(3))
     with torch.no_grad():
         normed = reference.model.norm(states).to(dtype)
-        expected = reference.logit_softcap(normed.float() @ reference.lm_head.weight.float().T)
+        expected = reference.logit_softcap(reference.lm_head(normed).float())
 
     logits = unembed(config, model, states)
 
@@ -191,7 +208,8 @@ def test_the_model_matches_the_references_states_in_the_same_precision(
 
     logits = forward_model(config, model, prompt())
 
-    expected = logits_from_the_references_states(reference)
+    with torch.no_grad():
+        expected = reference(prompt(), use_cache=False).logits
     assert (logits - expected).abs().max().item() <= SAME_PRECISION_MODEL_MAX_ABS_DIFF
 
 
@@ -207,5 +225,6 @@ def test_decoding_in_a_lower_precision_matches_the_references_states(
     rest = [forward_model(config, model, token, cache) for token in prompt()[:, 7:].split(1, dim=1)]
 
     logits = torch.cat([first, *rest], dim=1)
-    expected = logits_from_the_references_states(reference)[:, 6:]
+    with torch.no_grad():
+        expected = reference(prompt(), use_cache=False).logits[:, 6:]
     assert (logits - expected).abs().max().item() <= SAME_PRECISION_MODEL_MAX_ABS_DIFF

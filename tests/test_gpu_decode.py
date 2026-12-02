@@ -160,7 +160,8 @@ def test_decode_stage_fails_on_non_finite_logits(checkpoint, tmp_path):
     assert "NonFiniteLogitsError" in report["message"]
 
 
-def test_bench_decode_parts_and_cli_work_on_cpu(tmp_path):
+def test_bench_decode_parts_and_cli_work_on_cpu(tmp_path, monkeypatch):
+    import bench.decode as decode_bench
     from bench.decode import benchmark_dense_layers, benchmark_moe, benchmark_step, benchmark_unembed
 
     moe_res = benchmark_moe("cpu", torch.float32, hidden=32, intermediate=32, num_experts=8, top_k=2, iters=1)
@@ -175,8 +176,16 @@ def test_bench_decode_parts_and_cli_work_on_cpu(tmp_path):
     assert set(dense_res) == {"local", "global"}
     assert dense_res["local"]["wall_ms"] > 0 and dense_res["global"]["wall_ms"] > 0
 
+    seen_unembed_dtypes = []
+    orig_unembed = decode_bench.unembed
+    monkeypatch.setattr(
+        decode_bench,
+        "unembed",
+        lambda cfg, mdl, x: (seen_unembed_dtypes.append(mdl.unembedding.dtype), orig_unembed(cfg, mdl, x))[1],
+    )
     unembed_res = benchmark_unembed("cpu", torch.float32, hidden=32, vocab_size=64, iters=1)
     assert unembed_res["wall_ms"] > 0
+    assert seen_unembed_dtypes == [torch.float32] * 2
 
     step_res = benchmark_step(
         "cpu", torch.float32, prefill_tokens=6, iters=1, gen_steps=2, num_experts=10, hidden=32, intermediate=32

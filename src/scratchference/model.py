@@ -21,9 +21,6 @@ from scratchference.layer import (
 from scratchference.loading import Model, PhysicalLayer
 from scratchference.precision import linear, rounded
 
-# The unembedding is upcast to FP32 this many rows at a time, so that a whole FP32 copy of it is never held.
-VOCAB_ROWS_PER_CHUNK = 16384
-
 
 class NonFiniteLogitsError(FloatingPointError):
     """A logit was infinite or not a number before the final softcap, which would have hidden it."""
@@ -160,14 +157,13 @@ def unembed(
 ) -> Tensor | tuple[Tensor, Tensor]:
     """The final norm, the unembedding and the softcap: states [..., hidden] to logits [..., unpadded vocab].
 
-    The norm's output is rounded to the compute precision, as the reference's is. The projection runs in FP32, whatever
-    the compute precision, so that nothing overflows unnoticed. When `return_finite` is set, returns `(logits, finite)`
-    so the caller can fold the check into its own host transfer.
+    The norm's output is rounded to the compute precision, and the projection runs in the compute precision with FP32
+    accumulation (matching the reference). Overflow becomes non-finite logits and is caught before the softcap. When
+    `return_finite` is set, returns `(logits, finite)` so the caller can fold the check into its own host transfer.
     """
     hidden_states = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps) * model.norm
     hidden_states = rounded(hidden_states, model.layers[-1].compute_dtype)
-    chunks = model.unembedding.split(VOCAB_ROWS_PER_CHUNK)
-    logits = torch.cat([linear(hidden_states, chunk.float()) for chunk in chunks], dim=-1)
+    logits = linear(hidden_states, model.unembedding)
     finite = torch.isfinite(logits).all()
     capped = softcap(logits, config.final_logit_softcapping)
     if return_finite:

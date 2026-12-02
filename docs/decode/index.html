@@ -98,6 +98,7 @@
       <tr><td>Dense layer application — global (~1k cache, MoE off)</td><td>After (#36)</td><td>5.46</td><td>0.91</td><td>223</td><td>0</td><td>0</td></tr>
       <tr><td>Unembedding (200,058 × 2,304 BF16→FP32 chunks)</td><td>Before (#34)</td><td>39.62</td><td>37.96</td><td>45</td><td>1</td><td>2</td></tr>
       <tr><td>Unembedding (direct call; deferred in decode_step)</td><td>After (#36)</td><td>45.72</td><td>43.43</td><td>45</td><td>1</td><td>2</td></tr>
+      <tr><td>Unembedding (200,058 × 2,304 FP16 copy, single <code>linear</code>)</td><td>After (#38)</td><td>9.37</td><td>8.65</td><td>21</td><td>1</td><td>2</td></tr>
       <tr><td>Whole decode step (real structure, tiny widths)</td><td>Before (#34)</td><td>1101.52</td><td>303.11</td><td>36780</td><td>3475</td><td>196</td></tr>
       <tr><td>Whole decode step (real structure, tiny widths)</td><td>After (#36)</td><td>466.41</td><td>18.23</td><td>14631</td><td>1</td><td>0</td></tr>
     </table>
@@ -105,14 +106,38 @@
   </div>
 
   <div class="card">
+    <h2>After ticket #38 — FP16 unembedding (RTX 3050 A Laptop GPU, FP16 compute)</h2>
+    <div class="row"><span>Unembedding before (#34)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:88%;background:var(--c1)"></div>39.62 ms wall</div>
+      <div class="bar-line"><div class="bar" style="width:84.3%;background:var(--c2)"></div>37.96 ms GPU busy</div>
+    </div></div>
+    <div class="row"><span>Unembedding after (#36)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:100%;background:var(--c3)"></div>45.72 ms wall</div>
+      <div class="bar-line"><div class="bar" style="width:95.0%;background:var(--c3)"></div>43.43 ms GPU busy</div>
+    </div></div>
+    <div class="row"><span>Unembedding after (#38)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:20.5%;background:var(--c4)"></div>9.37 ms wall (4.23× vs #34)</div>
+      <div class="bar-line"><div class="bar" style="width:18.9%;background:var(--c4)"></div>8.65 ms GPU busy (4.39× vs #34)</div>
+    </div></div>
+    <table>
+      <tr><th>Unembedding (200,058 × 2,304)</th><th>Wall (ms)</th><th>GPU busy (ms)</th><th>GPU kernels</th><th>Host syncs</th><th>D2H reads</th></tr>
+      <tr><td>Before (#34, chunked BF16→FP32)</td><td>39.62</td><td>37.96</td><td>45</td><td>1</td><td>2</td></tr>
+      <tr><td>After (#36, chunked BF16→FP32)</td><td>45.72</td><td>43.43</td><td>45</td><td>1</td><td>2</td></tr>
+      <tr><td>After (#38, FP16 copy, single <code>linear</code>)</td><td>9.37</td><td>8.65</td><td>21</td><td>1</td><td>2</td></tr>
+    </table>
+    <p class="note">Source JSONs: <code>docs/decode/2026-12-02-local-rtx3050-before.json</code>, <code>docs/decode/2026-12-02-local-rtx3050-after-36.json</code>, and <code>docs/decode/2026-12-02-local-rtx3050-ticket-38.json</code>.</p>
+  </div>
+
+  <div class="card">
     <h2>2×T4 progression — <span class="badge">Pending</span></h2>
     <table>
-      <tr><th>Measurement</th><th>Before (#34)</th><th>After (#36)</th><th>Target / Reference</th></tr>
-      <tr><td>64-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
-      <tr><td>2,048-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
-      <tr><td>Combined decode throughput (tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>0.783 tok/s (2026-12-01 transcript) · 22.6 tok/s (llama.cpp NVFP4)</td></tr>
-      <tr><td>Peak GPU memory (GPU 0 / GPU 1 GiB)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
-      <tr><td>Single step (GPU kernels / host syncs)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>≤ 1 sync target (#36)</td></tr>
+      <tr><th>Measurement</th><th>Before (#34)</th><th>After (#36)</th><th>After (#38)</th><th>Target / Reference</th></tr>
+      <tr><td>64-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>2,048-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>Combined decode throughput (tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>0.783 tok/s (2026-12-01 transcript) · 22.6 tok/s (llama.cpp NVFP4)</td></tr>
+      <tr><td>Peak GPU memory (GPU 0 / GPU 1 GiB)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>Single step (GPU kernels / host syncs)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>≤ 1 sync target (#36)</td></tr>
+      <tr><td>Short-passage logit diff vs FP32 projection (<code>unembedding_fp32_diff</code>)</td><td>—</td><td>—</td><td><span class="badge">Pending</span></td><td>perplexity short ≤ 4.94</td></tr>
     </table>
     <p class="note">Populate on Kaggle 2×T4 with <code>uv run python -m gpu_run --study decode</code>.</p>
   </div>
