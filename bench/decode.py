@@ -206,7 +206,7 @@ def benchmark_dense_layers(
             entry = cache.layer_application(index, 0)
 
             def step() -> torch.Tensor:
-                pos = torch.tensor([entry.length], device=device)
+                pos = torch.arange(entry.length, entry.length + 1, device=device)
                 return layer_mod.forward_layer(cfg, layer, x, blocks, pos, pass_index=0, cache=cache)
 
             results[kind] = profile_call(step, device, warmup=min(3, iters), iters=iters)

@@ -9,9 +9,9 @@ from torch.profiler import ProfilerActivity, profile, record_function
 
 from scratchference.cache import Cache
 from scratchference.config import Config
-from scratchference.generation import Sampling, generate, sample
+from scratchference.generation import Sampling, decode_step, generate, sample
 from scratchference.loading import Model
-from scratchference.model import forward_model, prefill
+from scratchference.model import prefill
 
 PROFILE_SCOPE = "_scratchference_profile_target"
 SYNC_EVENTS = frozenset({"cudaStreamSynchronize", "cudaDeviceSynchronize", "cudaEventSynchronize"})
@@ -118,12 +118,11 @@ def profile_model_decode_step(
     cache = Cache(config)
     first_logits = prefill(config, model, torch.tensor([prompt_ids], device=model.embedding.device), cache)
     next_id = sample(first_logits[0, -1], greedy)
+    token_buf = torch.empty((1, 1), dtype=torch.long, device=model.embedding.device)
 
     def step() -> int:
         nonlocal next_id
-        token = torch.tensor([[next_id]], device=model.embedding.device)
-        logits = forward_model(config, model, token, cache)
-        next_id = sample(logits[0, -1], greedy)
+        next_id = decode_step(config, model, cache, token_buf, next_id, greedy)
         return next_id
 
     return profile_call(step, device_type, warmup=1, iters=iters)
