@@ -57,7 +57,8 @@ def forward_model(
     observe: Callable[[LayerApplication], None] | None = None,
     interventions: Interventions | None = None,
     probe: Probe | None = None,
-) -> Tensor:
+    return_finite: bool = False,
+) -> Tensor | tuple[Tensor, Tensor]:
     """Next-token logits [batch, sequence, unpadded vocab] at the positions of `token_ids` [batch, sequence].
 
     The prelude runs once, the loop `loop_num_passes` times and the coda once. The first pass continues from the
@@ -72,7 +73,7 @@ def forward_model(
         interventions.validate_for(config)
     eps = config.rms_norm_eps
     past = 0 if cache is None else cache.length
-    positions = past + torch.arange(token_ids.shape[1], device=token_ids.device)
+    positions = torch.arange(past, past + token_ids.shape[1], device=token_ids.device)
     pass_kv: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
     pass_routes: dict[tuple[int, int], Tensor] = {}
 
@@ -121,6 +122,7 @@ def forward_model(
                 shared_chosen=shared_chosen,
                 record_chosen=record_chosen,
                 probe=layer_probe,
+                check_positions=False,
             )
             if observe is not None:
                 observe(
@@ -150,22 +152,29 @@ def forward_model(
         first = max(token_ids.shape[1] - logits_for_last, 0)
         hidden_states, block_states = hidden_states[:, first:], block_states[:, first:]
     hidden_states = attention_residual(model.output_query, block_states, hidden_states)
-    return unembed(config, model, hidden_states)
+    return unembed(config, model, hidden_states, return_finite=return_finite)
 
 
-def unembed(config: Config, model: Model, hidden_states: Tensor) -> Tensor:
+def unembed(
+    config: Config, model: Model, hidden_states: Tensor, return_finite: bool = False
+) -> Tensor | tuple[Tensor, Tensor]:
     """The final norm, the unembedding and the softcap: states [..., hidden] to logits [..., unpadded vocab].
 
     The norm's output is rounded to the compute precision, as the reference's is. The projection runs in FP32, whatever
-    the compute precision, so that nothing overflows unnoticed.
+    the compute precision, so that nothing overflows unnoticed. When `return_finite` is set, returns `(logits, finite)`
+    so the caller can fold the check into its own host transfer.
     """
     hidden_states = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps) * model.norm
     hidden_states = rounded(hidden_states, model.layers[-1].compute_dtype)
     chunks = model.unembedding.split(VOCAB_ROWS_PER_CHUNK)
     logits = torch.cat([linear(hidden_states, chunk.float()) for chunk in chunks], dim=-1)
-    if not torch.isfinite(logits).all():
+    finite = torch.isfinite(logits).all()
+    capped = softcap(logits, config.final_logit_softcapping)
+    if return_finite:
+        return capped, finite
+    if not finite:
         raise NonFiniteLogitsError("the logits are not all finite before the softcap")
-    return softcap(logits, config.final_logit_softcapping)
+    return capped
 
 
 def prefill(

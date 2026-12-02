@@ -10,7 +10,7 @@ from torch import Tensor
 from scratchference.cache import Cache, check_context_length
 from scratchference.config import Config
 from scratchference.loading import Model
-from scratchference.model import forward_model, prefill
+from scratchference.model import NonFiniteLogitsError, forward_model, prefill
 
 
 @dataclass(frozen=True)
@@ -60,20 +60,47 @@ def generate(
     asked = f"{len(prompt_ids)} prompt tokens and up to {max_new_tokens} new ones"
     check_context_length(config, len(prompt_ids) + max_new_tokens, asked)
     cache = Cache(config)
-
-    def tensor(token_ids: Sequence[int]) -> Tensor:
-        return torch.tensor([token_ids], device=model.embedding.device)
+    token_buf = torch.empty((1, 1), dtype=torch.long, device=model.embedding.device)
 
     # `sample` brings the logits to the CPU, so the clock is read only after the device has finished with them.
     start = perf_counter()
-    logits = prefill(config, model, tensor(prompt_ids), cache)
+    logits = prefill(config, model, torch.tensor([prompt_ids], device=model.embedding.device), cache)
     token_ids = [sample(logits[0, -1], sampling, generator)]
     prefilled = perf_counter()
     while token_ids[-1] != config.eos_token_id and len(token_ids) < max_new_tokens:
-        logits = forward_model(config, model, tensor(token_ids[-1:]), cache)
-        token_ids.append(sample(logits[0, -1], sampling, generator))
+        token_ids.append(decode_step(config, model, cache, token_buf, token_ids[-1], sampling, generator))
     decode_seconds = perf_counter() - prefilled if len(token_ids) > 1 else 0.0
     return Generation(token_ids, prefilled - start, decode_seconds)
+
+
+def decode_step(
+    config: Config,
+    model: Model,
+    cache: Cache,
+    token_buf: Tensor,
+    token_id: int,
+    sampling: Sampling = Sampling(),
+    generator: torch.Generator | None = None,
+) -> int:
+    """Run one decode token without host syncs until sampling pulls the result."""
+    token_buf.fill_(token_id)
+    logits, finite = forward_model(config, model, token_buf, cache, return_finite=True)
+    return _sample_checked(logits[0, -1], finite, sampling, generator)
+
+
+def _sample_checked(
+    logits: Tensor, finite: Tensor, sampling: Sampling = Sampling(), generator: torch.Generator | None = None
+) -> int:
+    """Pick the next token and verify pre-softcap finiteness in a single device-to-host transfer."""
+    if sampling.temperature == 0:
+        token, is_finite = torch.stack([logits.argmax(), finite.to(torch.long)]).tolist()
+        if not is_finite:
+            raise NonFiniteLogitsError("the logits are not all finite before the softcap")
+        return token
+    row = torch.cat([logits.float(), finite.to(torch.float32).unsqueeze(0)]).cpu()
+    if not bool(row[-1]):
+        raise NonFiniteLogitsError("the logits are not all finite before the softcap")
+    return sample(row[:-1], sampling, generator)
 
 
 def sample(logits: Tensor, sampling: Sampling = Sampling(), generator: torch.Generator | None = None) -> int:

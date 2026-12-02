@@ -213,7 +213,7 @@ def test_bench_decode_records_cuda_kernels_and_syncs():
         "cuda", torch.float16, prefill_tokens=6, iters=1, gen_steps=2, num_experts=10, hidden=32, intermediate=32
     )
     assert step_res["step"]["gpu_kernels"] > 0
-    assert step_res["step"]["host_syncs"] > 0
+    assert step_res["step"]["host_syncs"] == 1
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -229,4 +229,112 @@ def test_measure_decode_runs_on_cuda_tiny_config(checkpoint, tmp_path):
     assert [p["prompt_tokens"] for p in measured["prompts"]] == [6, 12]
     assert all(p["gpu_memory"] and p["gpu_memory"][0]["allocated_peak"] > 0 for p in measured["prompts"])
     assert measured["step_profile"]["gpu_kernels"] > 0
-    assert measured["step_profile"]["host_syncs"] > 0
+    assert measured["step_profile"]["host_syncs"] == 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_sampled_decode_step_has_at_most_one_host_sync_on_cuda(checkpoint):
+    from gpu_run.decode import profile_call
+    from scratchference.cache import Cache
+    from scratchference.generation import Sampling, decode_step
+    from scratchference.loading import Placement
+    from scratchference.model import prefill
+
+    config = engine_config(prefill_chunk_size=5)
+    model = load_model(checkpoint, config, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    cache = Cache(config)
+    prefill(config, model, torch.tensor([[0, 1, 2, 3]], device="cuda"), cache)
+    token_buf = torch.empty((1, 1), dtype=torch.long, device="cuda")
+    sampling = Sampling(temperature=1.0, top_k=4, top_p=0.9)
+    generator = torch.Generator().manual_seed(0)
+
+    profiled = profile_call(
+        lambda: decode_step(config, model, cache, token_buf, 1, sampling, generator),
+        "cuda",
+        warmup=1,
+        iters=3,
+    )
+    assert profiled["host_syncs"] == 1, profiled
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_expert_float_weights_with_device_indices_has_zero_host_syncs():
+    from bench.decode import _make_mxfp8, _make_nvfp4
+    from gpu_run.decode import profile_call
+    from scratchference.experts import Experts, PlainWeight
+
+    idx = torch.tensor([3, 1, 7, 2], device="cuda")
+    for w13, w2 in (
+        (_make_nvfp4(8, 32, 64, "cuda"), _make_nvfp4(8, 64, 16, "cuda")),
+        (_make_mxfp8(8, 32, 64, "cuda"), _make_mxfp8(8, 64, 32, "cuda")),
+        (PlainWeight(torch.randn(8, 32, 64, device="cuda")), PlainWeight(torch.randn(8, 64, 16, device="cuda"))),
+    ):
+        experts = Experts(w13, w2, torch.float16)
+        profiled = profile_call(lambda: experts.float_weights(idx), "cuda", warmup=1, iters=2)
+        assert profiled["host_syncs"] == 0, profiled
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_forward_layer_has_zero_host_syncs_for_single_token_and_prechecked_positions():
+    from bench.decode import _bypass_moe, _random_dense_layer
+    from gpu_run.decode import profile_call
+    from scratchference import layer as layer_mod
+    from scratchference.cache import Cache
+
+    cfg = engine_config()
+    with _bypass_moe():
+        layer = _random_dense_layer(cfg, 1, False, "cuda", torch.float16, rel_extent=6, taps=4)
+        cache = Cache(cfg)
+        x = torch.randn(1, 1, cfg.hidden_size, device="cuda")
+        blocks = torch.randn(1, 1, 1, cfg.hidden_size, device="cuda")
+        pos1 = torch.arange(1, device="cuda")
+        pos4 = torch.arange(4, device="cuda")
+        x4 = torch.randn(1, 4, cfg.hidden_size, device="cuda")
+        blocks4 = torch.randn(1, 4, 1, cfg.hidden_size, device="cuda")
+
+        one_tok = profile_call(
+            lambda: layer_mod.forward_layer(cfg, layer, x, blocks, pos1, pass_index=0, cache=cache),
+            "cuda",
+            warmup=1,
+            iters=2,
+        )
+        assert one_tok["host_syncs"] == 0, one_tok
+
+        prechecked = profile_call(
+            lambda: layer_mod.forward_layer(cfg, layer, x4, blocks4, pos4, pass_index=0, check_positions=False),
+            "cuda",
+            warmup=1,
+            iters=2,
+        )
+        assert prechecked["host_syncs"] == 0, prechecked
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_moe_decode_on_cuda_has_zero_host_syncs():
+    import dataclasses
+    from bench.decode import _make_mxfp8, _make_nvfp4
+    from gpu_run.decode import profile_call
+    from scratchference import layer as layer_mod
+    from scratchference.config import Config
+    from scratchference.experts import Experts
+
+    cfg = dataclasses.replace(Config(), hidden_size=64, num_experts_per_tok=4)
+    gate_w = (torch.randn(16, 64, device="cuda") * 0.02).to(torch.float32)
+    gate_b = torch.zeros(16, device="cuda", dtype=torch.float32)
+    for w13, w2 in (
+        (_make_nvfp4(16, 64, 64, "cuda"), _make_nvfp4(16, 64, 32, "cuda")),
+        (_make_mxfp8(16, 64, 64, "cuda"), _make_mxfp8(16, 64, 32, "cuda")),
+    ):
+        layer = SimpleNamespace(
+            index=0,
+            compute_dtype=torch.float16,
+            experts=Experts(w13, w2, torch.float16),
+            weights={"mlp.gate.weight": gate_w, "mlp.gate.bias": gate_b},
+        )
+        for batch in (1, 2):
+            x = torch.randn(1, batch, 64, device="cuda")
+            profiled = profile_call(lambda x=x, layer=layer: layer_mod.moe(cfg, layer, x), "cuda", warmup=1, iters=2)
+            assert profiled["host_syncs"] == 0, (batch, profiled)
+            expected = layer_mod.moe(cfg, layer, x, batched=False)
+            actual = layer_mod.moe(cfg, layer, x)
+            assert (actual - expected).abs().max().item() < 1e-3

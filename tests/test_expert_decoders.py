@@ -111,3 +111,13 @@ def test_decoded_weights_come_in_the_compute_precision(fixture):
 
     for actual_weight, expected_weight in zip(actual, expected, strict=True):
         assert torch.equal(actual_weight, expected_weight.half())
+
+
+@pytest.mark.parametrize("fixture", [NVFP4, MXFP8], ids=["nvfp4", "mxfp8"])
+def test_tensor_indexed_weights_match_list_indexed_weights(fixture):
+    experts = Experts.take(layer_tensors(*fixture), torch.float16)
+    expected = experts.float_weights([1, 0])
+    actual = experts.float_weights(torch.tensor([1, 0]))
+
+    for actual_weight, expected_weight in zip(actual, expected, strict=True):
+        assert torch.equal(actual_weight, expected_weight)
