@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>scratchference — decode benchmark baseline (#34)</title>
+<style>
+  :root {
+    --bg: #f8fafc; --card: #ffffff; --border: #e2e8f0; --fg: #0f172a; --muted: #475569;
+    --c1: #2563eb; --c2: #0ea5e9; --c3: #f59e0b; --c4: #10b981; --pending-bg: #fef3c7; --pending-fg: #92400e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1120; --card: #111827; --border: #1f2937; --fg: #f1f5f9; --muted: #94a3b8;
+      --c1: #60a5fa; --c2: #38bdf8; --c3: #fbbf24; --c4: #34d399; --pending-bg: #451a03; --pending-fg: #fde68a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 18px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 4px 0 0; font-size: 13px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .tile { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
+  .tile b { font-size: 22px; display: block; margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+  .tile span { font-size: 12px; color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .row { display: grid; grid-template-columns: 210px 1fr; align-items: center; gap: 10px; margin: 7px 0; font-size: 13px; }
+  .bars { display: grid; gap: 3px; }
+  .bar-line { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+  .bar { height: 11px; border-radius: 0 3px 3px 0; min-width: 2px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--pending-bg); color: var(--pending-fg); }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <h1>Decode benchmark — "before" baseline (#34)</h1>
+    <p class="sub">Local RTX 3050 4 GB (WSL2, <code>torch 2.14.1+cu126</code>, <code>triton 3.8.0</code>) · Kaggle 2×T4 baseline pending</p>
+  </div>
+
+  <div class="tiles">
+    <div class="tile"><b><span class="badge">Pending</span></b><span>2×T4 decode baseline (<code>--study decode</code>; 2026-12-01 transcript decode was 0.783 tok/s)</span></div>
+    <div class="tile"><b>25.5 / 120.5 ms</b><span>Local GPU-busy per 1-token MoE call: NVFP4 / MXFP8 (48 calls/tok)</span></div>
+    <div class="tile"><b>36,780 / 3,475</b><span>GPU kernels / host syncs per decode step (real structure, tiny widths)</span></div>
+    <div class="tile"><b>39.6 ms</b><span>Local wall time for one unembedding (200,058 × 2,304 BF16→FP32 chunks)</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Local per-part time on RTX 3050 (ms, lower is better)</h2>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--c1)"></i>Wall time (ms)</span>
+      <span><i class="sw" style="background:var(--c2)"></i>GPU-busy time (ms)</span>
+      <span><i class="sw" style="background:var(--c4)"></i>Packed NVFP4 read floor</span>
+    </div>
+    <div class="row"><span>MoE MXFP8 (1 call)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:88%;background:var(--c1)"></div>136.8</div>
+      <div class="bar-line"><div class="bar" style="width:77.5%;background:var(--c2)"></div>120.5</div>
+    </div></div>
+    <div class="row"><span>Unembedding</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:25.5%;background:var(--c1)"></div>39.6</div>
+      <div class="bar-line"><div class="bar" style="width:24.4%;background:var(--c2)"></div>38.0</div>
+    </div></div>
+    <div class="row"><span>MoE NVFP4 (1 call)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:22.8%;background:var(--c1)"></div>35.5</div>
+      <div class="bar-line"><div class="bar" style="width:16.4%;background:var(--c2)"></div>25.5</div>
+    </div></div>
+    <div class="row"><span>Global dense layer (~1k KV)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:3.9%;background:var(--c1)"></div>6.09</div>
+      <div class="bar-line"><div class="bar" style="width:0.5%;background:var(--c2)"></div>0.83</div>
+    </div></div>
+    <div class="row"><span>Local dense layer (~1k KV)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:2.9%;background:var(--c1)"></div>4.52</div>
+      <div class="bar-line"><div class="bar" style="width:0.5%;background:var(--c2)"></div>0.79</div>
+    </div></div>
+    <div class="row"><span>Packed NVFP4 read (35.8 MB)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:2.0%;background:var(--c4)"></div>3.09 (3.07 busy · 93.6 GB/s copy bw)</div>
+    </div></div>
+  </div>
+
+  <div class="card">
+    <h2>Local "before" breakdown (RTX 3050 A Laptop GPU, FP16 compute)</h2>
+    <table>
+      <tr><th>Component</th><th>Wall (ms)</th><th>GPU busy (ms)</th><th>GPU kernels</th><th>Host syncs</th><th>D2H reads</th></tr>
+      <tr><td>MoE — NVFP4 (1 token, 128 experts, top-8)</td><td>35.46</td><td>25.46</td><td>522</td><td>74</td><td>2</td></tr>
+      <tr><td>MoE — MXFP8 (1 token, 128 experts, top-8)</td><td>136.77</td><td>120.53</td><td>410</td><td>42</td><td>2</td></tr>
+      <tr><td>MoE — Packed NVFP4 read floor (35.83 MB)</td><td>3.09</td><td>3.07</td><td>19</td><td>0</td><td>0</td></tr>
+      <tr><td>Dense layer application — local (~1k cache, MoE off)</td><td>4.52</td><td>0.79</td><td>182</td><td>2</td><td>2</td></tr>
+      <tr><td>Dense layer application — global (~1k cache, MoE off)</td><td>6.09</td><td>0.83</td><td>228</td><td>2</td><td>2</td></tr>
+      <tr><td>Unembedding (200,058 × 2,304 BF16→FP32 chunks)</td><td>39.62</td><td>37.96</td><td>45</td><td>1</td><td>2</td></tr>
+      <tr><td>Whole decode step (real structure, tiny widths)</td><td>1101.52</td><td>303.11</td><td>36780</td><td>3475</td><td>196</td></tr>
+    </table>
+    <p class="note"><code>generate()</code> decode loop at tiny widths: 1192.79 ms/tok. Source JSON: <code>docs/decode/2026-12-02-local-rtx3050-before.json</code>, run via <code>python bench/decode.py --device cuda</code>.</p>
+  </div>
+
+  <div class="card">
+    <h2>2×T4 baseline — <span class="badge">Pending</span></h2>
+    <table>
+      <tr><th>Measurement</th><th>Before (ticket #34)</th><th>Target / Reference</th></tr>
+      <tr><td>64-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>2,048-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>Combined decode throughput (tok/s)</td><td><span class="badge">Pending</span></td><td>0.783 tok/s (2026-12-01 transcript) · 22.6 tok/s (llama.cpp NVFP4)</td></tr>
+      <tr><td>Peak GPU memory (GPU 0 / GPU 1 GiB)</td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>Single step (GPU kernels / host syncs)</td><td><span class="badge">Pending</span></td><td>≤ 1 sync target (#36)</td></tr>
+    </table>
+    <p class="note">Populate on Kaggle 2×T4 with <code>uv run python -m gpu_run --study decode</code>.</p>
+  </div>
+</div>
+</body>
+</html>

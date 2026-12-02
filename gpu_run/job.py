@@ -57,11 +57,14 @@ class Sizes:
     long_context_from: int = Config.log_scaling_n_floor
     context: int = Config.max_context_length
     max_new_tokens: int | None = None
+    decode_prompts: tuple[int, ...] = (64, 2048)
+    decode_new_tokens: int = 128
 
 
 # The CPU rehearsal runs every stage on a little text: in FP32 on a CPU, the whole of it would take days.
 REHEARSAL = Sizes(short_passage=64, long_passage=96, long_context_from=64, context=128, max_new_tokens=4)
 STUDY_REHEARSAL = Sizes(short_passage=6, long_passage=10, long_context_from=5)
+DECODE_REHEARSAL = Sizes(decode_prompts=(8, 16), decode_new_tokens=4)
 SELFDRAFT_REHEARSAL = Sizes(short_passage=12, long_passage=16, long_context_from=6)
 
 
@@ -188,8 +191,8 @@ class Job:
         sizes: Sizes | None = None,
         study: str | None = None,
     ):
-        if study not in (None, "loop", "moe", "all", "selfdraft"):
-            raise ValueError(f"study must be None, 'loop', 'moe', 'all' or 'selfdraft', not {study!r}")
+        if study not in (None, "loop", "moe", "all", "selfdraft", "decode"):
+            raise ValueError(f"study must be None, 'loop', 'moe', 'all', 'selfdraft' or 'decode', not {study!r}")
         self.scratch = scratch
         self.device = device
         self.on_gpu = device == "cuda"
@@ -197,15 +200,18 @@ class Job:
         self.checkpoint_directory = scratch / "checkpoint"
         # The report. The transcript (or study summary) goes beside it, so that it is fetched with it.
         self.results = results
-        if self.on_gpu:
-            default_sizes = Sizes()
+        if sizes is not None:
+            self.sizes = sizes
+        elif self.on_gpu:
+            self.sizes = Sizes()
+        elif self.study == "decode":
+            self.sizes = DECODE_REHEARSAL
         elif self.study == "selfdraft":
-            default_sizes = SELFDRAFT_REHEARSAL
+            self.sizes = SELFDRAFT_REHEARSAL
         elif self.study is not None:
-            default_sizes = STUDY_REHEARSAL
+            self.sizes = STUDY_REHEARSAL
         else:
-            default_sizes = REHEARSAL
-        self.sizes = sizes or default_sizes
+            self.sizes = REHEARSAL
         self.pin = json.loads(CHECKPOINT_PIN.read_text())
         self._study_tokens: dict[str, list[int]] = {}
         self._study_baselines: dict[str, object] = {}
@@ -222,6 +228,12 @@ class Job:
         write_report(report, self.results)
 
     def stages(self) -> list[Stage]:
+        if self.study == "decode":
+            return [
+                ("preflights", self.preflights),
+                ("download", self.download),
+                ("decode", self.decode),
+            ]
         if self.study == "selfdraft":
             return [
                 ("preflights", self.preflights),
@@ -269,7 +281,18 @@ class Job:
         return ChatTokenizer(self.checkpoint_directory)
 
     def preflights(self, report: dict) -> None:
-        environment = {"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda}
+        triton_spec = importlib.util.find_spec("triton")
+        triton_version = None
+        if triton_spec is not None:
+            import triton
+
+            triton_version = triton.__version__
+        environment = {
+            "python": platform.python_version(),
+            "torch": torch.__version__,
+            "cuda": torch.version.cuda,
+            "triton": triton_version,
+        }
         report["environment"] = environment
         if self.on_gpu:
             count = torch.cuda.device_count() if torch.cuda.is_available() else 0
@@ -392,6 +415,36 @@ class Job:
             self.record_speeds(report, transcript_prefill=speed["prefill"], decode=speed["decode"])
 
         write_transcript(config, model, self.chat, prompts, path, record=finished)
+
+    def decode(self, report: dict) -> None:
+        from gpu_run.decode import measure_decode
+
+        config, model = self.engine
+        passage_text = LONG_PASSAGE.read_text(encoding="utf-8")
+
+        def record(measured: dict) -> None:
+            report["decode"] = measured
+            self.record_speeds(
+                report,
+                decode=measured.get("decode_tokens_per_second"),
+                decode_prefill=measured.get("prefill_tokens_per_second"),
+            )
+
+        measured = measure_decode(
+            config,
+            model,
+            self.chat,
+            passage_text,
+            self.sizes.decode_prompts,
+            self.sizes.decode_new_tokens,
+            record=record,
+        )
+        step = measured["step_profile"]
+        print(
+            f"decode {measured['decode_tokens_per_second']:.3g} tok/s; "
+            f"step {step['wall_ms']:.1f} ms ({step['gpu_kernels']} kernels, {step['host_syncs']} syncs)",
+            flush=True,
+        )
 
     def study_baseline(self, report: dict) -> None:
         from gpu_run.ablations import TIER_A_PASSAGES, TIER_B_PASSAGE, measure_baseline
@@ -957,7 +1010,7 @@ def main() -> None:
     parser.add_argument("--results", type=Path, required=True, help="the report, a JSON file")
     parser.add_argument("--scratch", type=Path, required=True, help="a directory on temporary disk")
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
-    parser.add_argument("--study", choices=["loop", "moe", "all", "selfdraft"], default=None)
+    parser.add_argument("--study", choices=["loop", "moe", "all", "selfdraft", "decode"], default=None)
     arguments = parser.parse_args()
     job = Job(arguments.scratch, arguments.device, arguments.results, study=arguments.study)
     if not run_stages(job.stages(), arguments.results):

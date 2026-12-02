@@ -27,7 +27,7 @@ def summary(report: dict) -> str:
         else:
             above = len(parity["above_thresholds"])
             lines.append(f"not gated: no accepted thresholds apply ({above} measurements above the proposed ones)")
-    return "\n".join(lines + full_model_summary(report) + study_summary(report))
+    return "\n".join(lines + full_model_summary(report) + decode_summary(report) + study_summary(report))
 
 
 def full_model_summary(report: dict) -> list[str]:
@@ -67,13 +67,38 @@ def full_model_summary(report: dict) -> list[str]:
     return lines
 
 
+def decode_summary(report: dict) -> list[str]:
+    """What `--study decode` measured: prompt speeds, peak memory, and single-step counts."""
+    decode = report.get("decode")
+    if not isinstance(decode, dict):
+        return []
+    lines = ["", f"decode ({decode.get('device')}, {decode.get('compute_dtype')}):"]
+    for entry in decode.get("prompts", []):
+        mem = ""
+        if entry.get("gpu_memory"):
+            peaks = "/".join(f"{gpu['allocated_peak']}({gpu['reserved_peak']})" for gpu in entry["gpu_memory"])
+            mem = f", peak GiB {peaks}"
+        lines.append(
+            f"  prompt {entry['prompt_tokens']} -> {entry['new_tokens']} new: "
+            f"prefill {entry['prefill_tokens_per_second']:.3g} tok/s, "
+            f"decode {entry['decode_tokens_per_second']:.3g} tok/s{mem}"
+        )
+    step = decode.get("step_profile")
+    if step:
+        lines.append(
+            f"  one step: wall {step['wall_ms']:.1f} ms, GPU busy {step['gpu_busy_ms']:.1f} ms, "
+            f"{step['gpu_kernels']} kernels, {step['host_syncs']} syncs, {step['d2h_reads']} D2H"
+        )
+    return lines
+
+
 def study_summary(report: dict) -> list[str]:
     """What a study measured, or its name if it stopped before completing."""
     if "study" not in report:
         return []
     study = report["study"]
     if isinstance(study, str):
-        return ["", f"study: {study}"]
+        return [] if study == "decode" and "decode" in report else ["", f"study: {study}"]
     if study.get("name") == "selfdraft":
         lines = ["", "study: selfdraft (summary.md and self_draft.html beside the report)"]
         rec = study.get("recommendation", {})
@@ -123,9 +148,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--study",
-        choices=["loop", "moe", "all", "selfdraft"],
+        choices=["loop", "moe", "all", "selfdraft", "decode"],
         default=None,
-        help="run a study (loop, moe, all, or selfdraft) instead of the default validation job",
+        help="run a study or benchmark (loop, moe, all, selfdraft, or decode) instead of the default validation job",
     )
     return parser.parse_args(argv)
 
