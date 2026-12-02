@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>scratchference — decode benchmark (#34 → #36)</title>
+<title>scratchference — decode benchmark (#34 → #36 → #38 → #35)</title>
 <style>
   :root {
     --bg: #f8fafc; --card: #ffffff; --border: #e2e8f0; --fg: #0f172a; --muted: #475569;
@@ -44,65 +44,82 @@
 <body>
 <div class="wrap">
   <div>
-    <h1>Decode benchmark — baseline (#34) and sync-free decode (#36)</h1>
+    <h1>Decode benchmark — baseline (#34), sync-free (#36), FP16 unembed (#38), Triton experts (#35)</h1>
     <p class="sub">Local RTX 3050 4 GB (WSL2, <code>torch 2.14.1+cu126</code>, <code>triton 3.8.0</code>) · Kaggle 2×T4 numbers pending</p>
   </div>
 
   <div class="tiles">
     <div class="tile"><b><span class="badge">Pending</span></b><span>2×T4 decode before / after (<code>--study decode</code>; 2026-12-01 transcript decode was 0.783 tok/s)</span></div>
-    <div class="tile"><b>3,475 → 1</b><span>Host syncs per decode step on CUDA (real structure, tiny widths)</span></div>
-    <div class="tile"><b>36,780 → 14,631</b><span>GPU kernels per decode step (tiny widths; GPU busy 303.11 → 18.23 ms)</span></div>
-    <div class="tile"><b>1192.8 → 443.2 ms</b><span>Local <code>generate()</code> decode ms/tok at tiny widths (2.69× faster)</span></div>
+    <div class="tile"><b>25.46 → 0.57 ms</b><span>MoE NVFP4 GPU-busy per call (44.6× faster; 16 kernels, 0 syncs)</span></div>
+    <div class="tile"><b>120.53 → 2.43 ms</b><span>MoE MXFP8 GPU-busy per call (49.5× faster; 16 kernels, 0 syncs)</span></div>
+    <div class="tile"><b>1192.8 → 254.7 ms</b><span>Local <code>generate()</code> decode ms/tok at tiny widths (4.68× faster; 1 sync)</span></div>
   </div>
 
   <div class="card">
-    <h2>Whole decode step — Before (#34) vs After (#36) on RTX 3050</h2>
+    <h2>MoE &amp; decode step — Before (#34) vs After #36 vs After #35 on RTX 3050</h2>
     <div class="legend">
       <span><i class="sw" style="background:var(--c1)"></i>Before (#34)</span>
-      <span><i class="sw" style="background:var(--c4)"></i>After (#36: sync-free decode)</span>
+      <span><i class="sw" style="background:var(--c3)"></i>After #36 (sync-free)</span>
+      <span><i class="sw" style="background:var(--c4)"></i>After #35 (+ Triton expert kernel &amp; #38)</span>
     </div>
-    <div class="row"><span>Step wall time (ms)</span><div class="bars">
+    <div class="row"><span>MoE NVFP4 GPU-busy (ms)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:18%;background:var(--c1)"></div>25.46</div>
+      <div class="bar-line"><div class="bar" style="width:20.4%;background:var(--c3)"></div>28.79</div>
+      <div class="bar-line"><div class="bar" style="width:0.4%;background:var(--c4)"></div>0.57</div>
+    </div></div>
+    <div class="row"><span>MoE MXFP8 GPU-busy (ms)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:85.4%;background:var(--c1)"></div>120.53</div>
+      <div class="bar-line"><div class="bar" style="width:100%;background:var(--c3)"></div>141.13</div>
+      <div class="bar-line"><div class="bar" style="width:1.7%;background:var(--c4)"></div>2.43</div>
+    </div></div>
+    <div class="row"><span>Step wall time (ms, tiny)</span><div class="bars">
       <div class="bar-line"><div class="bar" style="width:92%;background:var(--c1)"></div>1101.5</div>
-      <div class="bar-line"><div class="bar" style="width:39%;background:var(--c4)"></div>466.4</div>
+      <div class="bar-line"><div class="bar" style="width:39%;background:var(--c3)"></div>466.4</div>
+      <div class="bar-line"><div class="bar" style="width:26.5%;background:var(--c4)"></div>316.3</div>
     </div></div>
-    <div class="row"><span>Step GPU-busy time (ms)</span><div class="bars">
-      <div class="bar" style="width:25.4%;background:var(--c1)"></div>303.1
-      <div class="bar-line"><div class="bar" style="width:1.5%;background:var(--c4)"></div>18.2</div>
-    </div></div>
-    <div class="row"><span>generate() ms / tok</span><div class="bars">
+    <div class="row"><span>generate() ms / tok (tiny)</span><div class="bars">
       <div class="bar-line"><div class="bar" style="width:100%;background:var(--c1)"></div>1192.8</div>
-      <div class="bar-line"><div class="bar" style="width:37.2%;background:var(--c4)"></div>443.2</div>
+      <div class="bar-line"><div class="bar" style="width:37.2%;background:var(--c3)"></div>443.2</div>
+      <div class="bar-line"><div class="bar" style="width:21.4%;background:var(--c4)"></div>254.7</div>
     </div></div>
-    <div class="row"><span>GPU kernels / step</span><div class="bars">
+    <div class="row"><span>GPU kernels / step (tiny)</span><div class="bars">
       <div class="bar-line"><div class="bar" style="width:100%;background:var(--c1)"></div>36,780</div>
-      <div class="bar-line"><div class="bar" style="width:39.8%;background:var(--c4)"></div>14,631</div>
+      <div class="bar-line"><div class="bar" style="width:39.8%;background:var(--c3)"></div>14,631</div>
+      <div class="bar-line"><div class="bar" style="width:34.5%;background:var(--c4)"></div>12,704</div>
     </div></div>
     <div class="row"><span>Host syncs / step</span><div class="bars">
       <div class="bar-line"><div class="bar" style="width:100%;background:var(--c1)"></div>3,475</div>
+      <div class="bar-line"><div class="bar" style="width:0.2%;background:var(--c3)"></div>1</div>
       <div class="bar-line"><div class="bar" style="width:0.2%;background:var(--c4)"></div>1</div>
     </div></div>
   </div>
 
   <div class="card">
-    <h2>Local per-part breakdown — Before (#34) vs After (#36) (RTX 3050 A Laptop GPU, FP16 compute)</h2>
+    <h2>Local per-part breakdown — Before (#34) vs After #36 / #38 / #35 (RTX 3050 A Laptop GPU, FP16 compute)</h2>
     <table>
       <tr><th>Component</th><th>Stage</th><th>Wall (ms)</th><th>GPU busy (ms)</th><th>GPU kernels</th><th>Host syncs</th><th>D2H reads</th></tr>
       <tr><td>MoE — NVFP4 (1 token, 128 experts, top-8)</td><td>Before (#34)</td><td>35.46</td><td>25.46</td><td>522</td><td>74</td><td>2</td></tr>
       <tr><td>MoE — NVFP4 (1 token, 128 experts, top-8)</td><td>After (#36)</td><td>29.01</td><td>28.79</td><td>57</td><td>0</td><td>0</td></tr>
+      <tr><td>MoE — NVFP4 (1 token, 128 experts, top-8)</td><td>After (#35)</td><td>0.63</td><td>0.57</td><td>16</td><td>0</td><td>0</td></tr>
       <tr><td>MoE — MXFP8 (1 token, 128 experts, top-8)</td><td>Before (#34)</td><td>136.77</td><td>120.53</td><td>410</td><td>42</td><td>2</td></tr>
       <tr><td>MoE — MXFP8 (1 token, 128 experts, top-8)</td><td>After (#36)</td><td>142.57</td><td>141.13</td><td>47</td><td>0</td><td>0</td></tr>
+      <tr><td>MoE — MXFP8 (1 token, 128 experts, top-8)</td><td>After (#35)</td><td>2.60</td><td>2.43</td><td>16</td><td>0</td><td>0</td></tr>
       <tr><td>MoE — Packed NVFP4 read floor (35.83 MB)</td><td>Baseline (#34)</td><td>3.09</td><td>3.07</td><td>19</td><td>0</td><td>0</td></tr>
       <tr><td>Dense layer application — local (~1k cache, MoE off)</td><td>Before (#34)</td><td>4.52</td><td>0.79</td><td>182</td><td>2</td><td>2</td></tr>
       <tr><td>Dense layer application — local (~1k cache, MoE off)</td><td>After (#36)</td><td>4.70</td><td>0.79</td><td>177</td><td>0</td><td>0</td></tr>
+      <tr><td>Dense layer application — local (~1k cache, MoE off)</td><td>After (#35)</td><td>3.39</td><td>0.72</td><td>177</td><td>0</td><td>0</td></tr>
       <tr><td>Dense layer application — global (~1k cache, MoE off)</td><td>Before (#34)</td><td>6.09</td><td>0.83</td><td>228</td><td>2</td><td>2</td></tr>
       <tr><td>Dense layer application — global (~1k cache, MoE off)</td><td>After (#36)</td><td>5.46</td><td>0.91</td><td>223</td><td>0</td><td>0</td></tr>
+      <tr><td>Dense layer application — global (~1k cache, MoE off)</td><td>After (#35)</td><td>4.70</td><td>0.76</td><td>223</td><td>0</td><td>0</td></tr>
       <tr><td>Unembedding (200,058 × 2,304 BF16→FP32 chunks)</td><td>Before (#34)</td><td>39.62</td><td>37.96</td><td>45</td><td>1</td><td>2</td></tr>
       <tr><td>Unembedding (direct call; deferred in decode_step)</td><td>After (#36)</td><td>45.72</td><td>43.43</td><td>45</td><td>1</td><td>2</td></tr>
       <tr><td>Unembedding (200,058 × 2,304 FP16 copy, single <code>linear</code>)</td><td>After (#38)</td><td>9.37</td><td>8.65</td><td>21</td><td>1</td><td>2</td></tr>
+      <tr><td>Unembedding (200,058 × 2,304 FP16 copy, single <code>linear</code>)</td><td>After (#35)</td><td>8.12</td><td>7.51</td><td>21</td><td>1</td><td>2</td></tr>
       <tr><td>Whole decode step (real structure, tiny widths)</td><td>Before (#34)</td><td>1101.52</td><td>303.11</td><td>36780</td><td>3475</td><td>196</td></tr>
       <tr><td>Whole decode step (real structure, tiny widths)</td><td>After (#36)</td><td>466.41</td><td>18.23</td><td>14631</td><td>1</td><td>0</td></tr>
+      <tr><td>Whole decode step (real structure, tiny widths)</td><td>After (#35)</td><td>316.29</td><td>67.19</td><td>12704</td><td>1</td><td>0</td></tr>
     </table>
-    <p class="note"><code>generate()</code> decode loop at tiny widths: 1192.79 → 443.20 ms/tok. Sources: <code>docs/decode/2026-12-02-local-rtx3050-before.json</code> and <code>docs/decode/2026-12-02-local-rtx3050-after-36.json</code>, run via <code>python bench/decode.py --device cuda</code>.</p>
+    <p class="note"><code>generate()</code> decode loop at tiny widths: 1192.79 (#34) → 443.20 (#36) → 254.71 ms/tok (#35). Sources: <code>docs/decode/2026-12-02-local-rtx3050-before.json</code>, <code>2026-12-02-local-rtx3050-after-36.json</code>, <code>2026-12-02-local-rtx3050-ticket-38.json</code>, and <code>2026-12-02-local-rtx3050-after-35.json</code>, run via <code>python bench/decode.py --device cuda</code>.</p>
   </div>
 
   <div class="card">
@@ -131,13 +148,13 @@
   <div class="card">
     <h2>2×T4 progression — <span class="badge">Pending</span></h2>
     <table>
-      <tr><th>Measurement</th><th>Before (#34)</th><th>After (#36)</th><th>After (#38)</th><th>Target / Reference</th></tr>
-      <tr><td>64-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
-      <tr><td>2,048-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
-      <tr><td>Combined decode throughput (tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>0.783 tok/s (2026-12-01 transcript) · 22.6 tok/s (llama.cpp NVFP4)</td></tr>
-      <tr><td>Peak GPU memory (GPU 0 / GPU 1 GiB)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
-      <tr><td>Single step (GPU kernels / host syncs)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>≤ 1 sync target (#36)</td></tr>
-      <tr><td>Short-passage logit diff vs FP32 projection (<code>unembedding_fp32_diff</code>)</td><td>—</td><td>—</td><td><span class="badge">Pending</span></td><td>perplexity short ≤ 4.94</td></tr>
+      <tr><th>Measurement</th><th>Before (#34)</th><th>After (#36)</th><th>After (#38)</th><th>After (#35)</th><th>Target / Reference</th></tr>
+      <tr><td>64-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>2,048-token prompt → 128 greedy tokens (decode tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>Combined decode throughput (tok/s)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>0.783 tok/s (2026-12-01 transcript) · 22.6 tok/s (llama.cpp NVFP4)</td></tr>
+      <tr><td>Peak GPU memory (GPU 0 / GPU 1 GiB)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>—</td></tr>
+      <tr><td>Single step (GPU kernels / host syncs)</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>≤ 1 sync target (#36)</td></tr>
+      <tr><td>Short-passage logit diff vs FP32 projection (<code>unembedding_fp32_diff</code>)</td><td>—</td><td>—</td><td><span class="badge">Pending</span></td><td><span class="badge">Pending</span></td><td>perplexity short ≤ 4.94</td></tr>
     </table>
     <p class="note">Populate on Kaggle 2×T4 with <code>uv run python -m gpu_run --study decode</code>.</p>
   </div>
