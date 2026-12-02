@@ -330,7 +330,7 @@ def run_benchmark(device: str) -> dict:
 def _fmt_row(label: str, m: dict) -> str:
     return (
         f"  {label:12s}: wall {m['wall_ms']:7.2f} ms | GPU busy {m['gpu_busy_ms']:7.2f} ms | "
-        f"{m['gpu_kernels']:5d} kernels | {m['host_syncs']:4d} syncs"
+        f"{m['gpu_kernels']:5d} kernels | {m['host_launches']:5d} launches | {m['host_syncs']:4d} syncs"
     )
 
 

@@ -14,6 +14,7 @@ from scratchference.loading import Model
 from scratchference.model import prefill
 
 PROFILE_SCOPE = "_scratchference_profile_target"
+LAUNCH_EVENTS = frozenset({"cudaLaunchKernel", "cudaLaunchKernelExC", "cuLaunchKernel", "cudaGraphLaunch"})
 SYNC_EVENTS = frozenset({"cudaStreamSynchronize", "cudaDeviceSynchronize", "cudaEventSynchronize"})
 D2H_EVENTS = frozenset({"aten::item", "aten::_local_scalar_dense"})
 
@@ -32,6 +33,7 @@ def summarize_profiler_events(events) -> dict[str, float | int]:
         None,
     )
     gpu_kernels = 0
+    host_launches = 0
     host_syncs = 0
     d2h_reads = 0
     busy_us = 0.0
@@ -46,12 +48,15 @@ def summarize_profiler_events(events) -> dict[str, float | int]:
             start = event.time_range.start
             if start < scope_bounds[0] or start > scope_bounds[1]:
                 continue
-        if event.name in SYNC_EVENTS:
+        if event.name in LAUNCH_EVENTS:
+            host_launches += 1
+        elif event.name in SYNC_EVENTS:
             host_syncs += 1
         elif "DtoH" in event.name or event.name in D2H_EVENTS:
             d2h_reads += 1
     return {
         "gpu_kernels": gpu_kernels,
+        "host_launches": host_launches,
         "host_syncs": host_syncs,
         "d2h_reads": d2h_reads,
         "gpu_busy_ms": round(busy_us / 1e3, 3),
@@ -76,6 +81,7 @@ def profile_call(fn: Callable[[], object], device: str, warmup: int = 1, iters: 
         return {
             "wall_ms": round(wall_ms, 3),
             "gpu_kernels": 0,
+            "host_launches": 0,
             "host_syncs": 0,
             "d2h_reads": 0,
             "gpu_busy_ms": 0.0,

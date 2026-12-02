@@ -93,6 +93,8 @@ def test_summarize_profiler_events_counts_cuda_kernels_syncs_and_d2h():
         ev("ampere_fp16_s1688gemm", cuda, 250.0, 30.0, 80.0),
         # Async CUDA kernel finishing after CPU scope returns is still counted.
         ev("elementwise_kernel", cuda, 150.0, 90.0, 130.0),
+        ev("cudaLaunchKernel", cpu, 0.0, 22.0, 24.0),
+        ev("cudaGraphLaunch", cpu, 0.0, 25.0, 27.0),
         ev("cudaStreamSynchronize", cpu, 0.0, 50.0, 60.0),
         ev("Memcpy DtoH (Device -> Pinned)", cpu, 0.0, 65.0, 70.0),
         ev("aten::item", cpu, 0.0, 75.0, 80.0),
@@ -104,6 +106,7 @@ def test_summarize_profiler_events_counts_cuda_kernels_syncs_and_d2h():
 
     assert summary == {
         "gpu_kernels": 2,
+        "host_launches": 2,
         "host_syncs": 1,
         "d2h_reads": 2,
         "gpu_busy_ms": pytest.approx(0.4),
@@ -136,6 +139,7 @@ def test_decode_stage_records_prompt_speeds_and_step_profile_on_tiny_config(chec
     assert step["wall_ms"] > 0
     assert step["gpu_busy_ms"] == 0.0
     assert step["gpu_kernels"] == 0
+    assert step["host_launches"] == 0
     assert step["host_syncs"] == 0
     assert step["d2h_reads"] == 0
 
