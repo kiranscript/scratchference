@@ -25,7 +25,7 @@ RESULTS_DIRECTORY = "gpu-runs"
 # Whole runs have taken 2.1 and 2.6 h, and one whose transcript prompts all run to their limits takes about 3.1 h. With
 # less quota left than this, it could be cut off.
 MINIMUM_GPU_HOURS = 3.5
-STUDY_MINIMUM_GPU_HOURS: dict[str, float] = {"loop": 2.5, "moe": 2.0, "all": 4.0}
+STUDY_MINIMUM_GPU_HOURS: dict[str, float] = {"loop": 2.5, "moe": 2.0, "all": 4.0, "selfdraft": 1.0}
 DATASET_MINUTES = 15
 # How long the job may wait for a machine, on top of the time it may run.
 QUEUE_HOURS = 1.0
@@ -34,7 +34,7 @@ FAILED_POLLS_ALLOWED = 10
 
 def _validate_study(study: str | None) -> None:
     if study is not None and study not in STUDY_MINIMUM_GPU_HOURS:
-        raise ValueError(f"study must be None, 'loop', 'moe' or 'all', not {study!r}")
+        raise ValueError(f"study must be None, 'loop', 'moe', 'all' or 'selfdraft', not {study!r}")
 
 
 class GPURunError(Exception):
@@ -48,7 +48,7 @@ class Options:
     timeout_hours: float = 5.0  # Kaggle stops the job after this long
     poll_seconds: float = 30
     kaggle: tuple[str, ...] = ("kaggle",)
-    study: str | None = None  # None runs the default validation suite; "loop", "moe", or "all" runs Spec #25 studies
+    study: str | None = None  # None runs default validation; "loop"/"moe"/"all" (Spec #25) or "selfdraft" (#40)
 
     def __post_init__(self) -> None:
         _validate_study(self.study)

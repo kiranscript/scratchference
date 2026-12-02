@@ -68,12 +68,22 @@ def full_model_summary(report: dict) -> list[str]:
 
 
 def study_summary(report: dict) -> list[str]:
-    """What a Spec #25 study measured, or its name if it stopped before baseline."""
+    """What a study measured, or its name if it stopped before completing."""
     if "study" not in report:
         return []
     study = report["study"]
     if isinstance(study, str):
         return ["", f"study: {study}"]
+    if study.get("name") == "selfdraft":
+        lines = ["", "study: selfdraft (summary.md and self_draft.html beside the report)"]
+        rec = study.get("recommendation", {})
+        if rec:
+            lines.append(f"recommendation: {rec.get('decision', 'pending')} ({rec.get('rationale', '')})")
+        for name, entry in study.get("passages", {}).items():
+            d1 = entry["drafts"]["1"]["agreement_rate"]
+            d2 = entry["drafts"]["2"]["agreement_rate"]
+            lines.append(f"  {name}: 1-pass agree={d1:.3f}, 2-pass agree={d2:.3f}")
+        return lines
     lines = ["", f"study: {study.get('name')} (summary.md beside the report)"]
     baseline = study.get("baseline", {})
     if baseline:
@@ -113,9 +123,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--study",
-        choices=["loop", "moe", "all"],
+        choices=["loop", "moe", "all", "selfdraft"],
         default=None,
-        help="run the Spec #25 ablation & routing study (loop, moe, or all) instead of the default validation job",
+        help="run a study (loop, moe, all, or selfdraft) instead of the default validation job",
     )
     return parser.parse_args(argv)
 

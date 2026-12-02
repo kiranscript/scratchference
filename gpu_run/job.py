@@ -62,6 +62,7 @@ class Sizes:
 # The CPU rehearsal runs every stage on a little text: in FP32 on a CPU, the whole of it would take days.
 REHEARSAL = Sizes(short_passage=64, long_passage=96, long_context_from=64, context=128, max_new_tokens=4)
 STUDY_REHEARSAL = Sizes(short_passage=6, long_passage=10, long_context_from=5)
+SELFDRAFT_REHEARSAL = Sizes(short_passage=12, long_passage=16, long_context_from=6)
 
 
 class StageFailed(Exception):
@@ -187,8 +188,8 @@ class Job:
         sizes: Sizes | None = None,
         study: str | None = None,
     ):
-        if study not in (None, "loop", "moe", "all"):
-            raise ValueError(f"study must be None, 'loop', 'moe' or 'all', not {study!r}")
+        if study not in (None, "loop", "moe", "all", "selfdraft"):
+            raise ValueError(f"study must be None, 'loop', 'moe', 'all' or 'selfdraft', not {study!r}")
         self.scratch = scratch
         self.device = device
         self.on_gpu = device == "cuda"
@@ -196,7 +197,14 @@ class Job:
         self.checkpoint_directory = scratch / "checkpoint"
         # The report. The transcript (or study summary) goes beside it, so that it is fetched with it.
         self.results = results
-        default_sizes = Sizes() if self.on_gpu else (STUDY_REHEARSAL if self.study is not None else REHEARSAL)
+        if self.on_gpu:
+            default_sizes = Sizes()
+        elif self.study == "selfdraft":
+            default_sizes = SELFDRAFT_REHEARSAL
+        elif self.study is not None:
+            default_sizes = STUDY_REHEARSAL
+        else:
+            default_sizes = REHEARSAL
         self.sizes = sizes or default_sizes
         self.pin = json.loads(CHECKPOINT_PIN.read_text())
         self._study_tokens: dict[str, list[int]] = {}
@@ -214,6 +222,13 @@ class Job:
         write_report(report, self.results)
 
     def stages(self) -> list[Stage]:
+        if self.study == "selfdraft":
+            return [
+                ("preflights", self.preflights),
+                ("download", self.download),
+                ("self-draft sweep", self.self_draft_sweep),
+                ("summary", self.self_draft_summary),
+            ]
         if self.study is not None:
             return [
                 ("preflights", self.preflights),
@@ -267,7 +282,7 @@ class Job:
             environment["gpus"] = [torch.cuda.get_device_name(i) for i in range(count)]
         free_gb = shutil.disk_usage(self.checkpoint_directory.parent).free / 1e9
         environment["free_disk_gb_after_install"] = round(free_gb, 1)
-        required_gb = STUDY_REQUIRED_FREE_GB if self.study is not None else REQUIRED_FREE_GB
+        required_gb = STUDY_REQUIRED_FREE_GB if self.study in ("loop", "moe", "all") else REQUIRED_FREE_GB
         if free_gb < required_gb:
             raise StageFailed(f"{free_gb:.1f} GB of disk is free after installing, and {required_gb} GB is needed")
         for device in dict.fromkeys([self.placement.first_device, self.placement.second_device]):
@@ -487,6 +502,74 @@ class Job:
         summary_path.write_text(render_study_summary(report), encoding="utf-8")
         shutil.rmtree(self.scratch / "baseline_log_probs", ignore_errors=True)
         print(f"wrote {summary_path.name} and cleaned up baseline scratch", flush=True)
+
+    def self_draft_sweep(self, report: dict) -> None:
+        from gpu_run.ablations import TIER_A_PASSAGES, TIER_B_PASSAGE
+        from gpu_run.self_draft import (
+            aggregate_self_draft,
+            cache_footprint,
+            measure_passage_self_draft,
+            model_byte_profile,
+            recommend_go_no_go,
+        )
+
+        started = time.monotonic()
+        config, model = self.engine
+        load_seconds = round(time.monotonic() - started, 1)
+        sconv_taps = int(model.layers[0].weights["attn_sconv.weight"].shape[-1])
+        byte_profile = model_byte_profile(config, model)
+        study_report = report["study"] = {
+            "name": self.study,
+            "device": self.device,
+            "compute_dtype": str(self.placement.compute_dtype),
+            "load_seconds": load_seconds,
+            "gpu_memory_after_loading_gib": self.gpu_memory_gib(torch.cuda.memory_allocated),
+            "sizes": dataclasses.asdict(self.sizes),
+            "tier_a_passages": list(TIER_A_PASSAGES),
+            "tier_b_passage": TIER_B_PASSAGE,
+            "byte_profile": byte_profile,
+            "cache_footprint": cache_footprint(config, self.placement, sconv_taps=sconv_taps),
+            "passages": {},
+            "aggregate": None,
+            "recommendation": None,
+        }
+
+        passages = [
+            *[(name, self.sizes.short_passage, 0) for name in TIER_A_PASSAGES],
+            (TIER_B_PASSAGE, self.sizes.long_passage, self.sizes.long_context_from),
+        ]
+        for name, limit, from_position in passages:
+            token_ids = self.chat.encode((PASSAGES / f"{name}.txt").read_text(encoding="utf-8"))[:limit]
+            measured = measure_passage_self_draft(
+                config,
+                model,
+                token_ids,
+                passage=name,
+                from_position=from_position,
+                byte_profile=byte_profile,
+            )
+            study_report["passages"][name] = measured
+            write_report(report, self.results)
+            d1 = measured["drafts"]["1"]["agreement_rate"]
+            d2 = measured["drafts"]["2"]["agreement_rate"]
+            print(f"selfdraft {name}: 1-pass agree={d1:.3f}, 2-pass agree={d2:.3f}", flush=True)
+
+        aggregate = aggregate_self_draft(study_report["passages"], byte_profile)
+        study_report["aggregate"] = aggregate
+        study_report["recommendation"] = recommend_go_no_go(aggregate)
+        write_report(report, self.results)
+
+    def self_draft_summary(self, report: dict) -> None:
+        from gpu_run.self_draft import render_self_draft_html, render_self_draft_markdown
+
+        study = report.get("study")
+        if not isinstance(study, dict) or not study.get("passages"):
+            raise StageFailed("self-draft sweep must complete before summary")
+        summary_path = self.results.parent / "summary.md"
+        html_path = self.results.parent / "self_draft.html"
+        summary_path.write_text(render_self_draft_markdown(report), encoding="utf-8")
+        html_path.write_text(render_self_draft_html(report), encoding="utf-8")
+        print(f"wrote {summary_path.name} and {html_path.name}", flush=True)
 
 
 def _md_table(headers: list[str], rows: list[list[str]]) -> list[str]:
@@ -874,7 +957,7 @@ def main() -> None:
     parser.add_argument("--results", type=Path, required=True, help="the report, a JSON file")
     parser.add_argument("--scratch", type=Path, required=True, help="a directory on temporary disk")
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
-    parser.add_argument("--study", choices=["loop", "moe", "all"], default=None)
+    parser.add_argument("--study", choices=["loop", "moe", "all", "selfdraft"], default=None)
     arguments = parser.parse_args()
     job = Job(arguments.scratch, arguments.device, arguments.results, study=arguments.study)
     if not run_stages(job.stages(), arguments.results):
