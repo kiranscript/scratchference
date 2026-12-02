@@ -7,8 +7,9 @@ from time import perf_counter
 import torch
 from torch import Tensor
 
-from scratchference.cache import Cache, check_context_length
+from scratchference.cache import Cache, check_context_length, check_limits
 from scratchference.config import Config
+from scratchference.interventions import Interventions, Probe
 from scratchference.loading import Model
 from scratchference.model import NonFiniteLogitsError, forward_model, prefill
 
@@ -47,11 +48,17 @@ def generate(
     max_new_tokens: int,
     sampling: Sampling = Sampling(),
     generator: torch.Generator | None = None,
+    *,
+    interventions: Interventions | None = None,
+    probe: Probe | None = None,
+    use_cuda_graph: bool | None = None,
 ) -> Generation:
     """Continue a prompt until the end-of-sequence token, or for `max_new_tokens`.
 
     The prompt and `max_new_tokens` together must fit within the context cap. Sampling draws from `generator`, a CPU
     one, or torch's global one without it. The KV cache is this call's own, so a call that fails leaves nothing behind.
+    Prefill stays eager; batch-1 decode uses CUDA graphs on CUDA unless `interventions`, `probe`, or
+    `use_cuda_graph=False` forces eager fallback.
     """
     if not prompt_ids:
         raise ValueError("the prompt has no tokens")
@@ -64,13 +71,52 @@ def generate(
 
     # `sample` brings the logits to the CPU, so the clock is read only after the device has finished with them.
     start = perf_counter()
-    logits = prefill(config, model, torch.tensor([prompt_ids], device=model.embedding.device), cache)
+    logits = prefill(
+        config,
+        model,
+        torch.tensor([prompt_ids], device=model.embedding.device),
+        cache,
+        interventions=interventions,
+        probe=probe,
+    )
     token_ids = [sample(logits[0, -1], sampling, generator)]
     prefilled = perf_counter()
     while token_ids[-1] != config.eos_token_id and len(token_ids) < max_new_tokens:
-        token_ids.append(decode_step(config, model, cache, token_buf, token_ids[-1], sampling, generator))
+        token_ids.append(
+            decode_step(
+                config,
+                model,
+                cache,
+                token_buf,
+                token_ids[-1],
+                sampling,
+                generator,
+                interventions=interventions,
+                probe=probe,
+                use_cuda_graph=use_cuda_graph,
+            )
+        )
     decode_seconds = perf_counter() - prefilled if len(token_ids) > 1 else 0.0
     return Generation(token_ids, prefilled - start, decode_seconds)
+
+
+def _should_use_cuda_graph(
+    model: Model,
+    token_buf: Tensor,
+    interventions: Interventions | None,
+    probe: Probe | None,
+    use_cuda_graph: bool | None,
+) -> bool:
+    if interventions is not None or probe is not None or use_cuda_graph is False:
+        return False
+    supported = (
+        model.embedding.device.type == "cuda"
+        and token_buf.shape == (1, 1)
+        and model.output_query.device == model.norm.device == model.unembedding.device
+    )
+    if use_cuda_graph is True and not supported:
+        raise RuntimeError("CUDA graph decode requires CUDA, batch size 1, and output/norm/unembedding on one device")
+    return supported
 
 
 def decode_step(
@@ -81,19 +127,47 @@ def decode_step(
     token_id: int,
     sampling: Sampling = Sampling(),
     generator: torch.Generator | None = None,
+    *,
+    interventions: Interventions | None = None,
+    probe: Probe | None = None,
+    use_cuda_graph: bool | None = None,
 ) -> int:
     """Run one decode token without host syncs until sampling pulls the result."""
+    if _should_use_cuda_graph(model, token_buf, interventions, probe, use_cuda_graph):
+        from scratchference.cuda_graph import CudaGraphDecoder
+
+        check_limits(config, cache.length, 1, 1)
+        decoder = getattr(cache, "_decode_graph", None)
+        if decoder is None or decoder.config != config or decoder.model is not model:
+            decoder = CudaGraphDecoder(config, model, token_buf=token_buf)
+            cache._decode_graph = decoder  # type: ignore[attr-defined]
+        logits, finite, greedy_pair = decoder.step(cache, token_id)
+        return _sample_checked(logits[0, -1], finite, sampling, generator, greedy_pair=greedy_pair)
+
     token_buf.fill_(token_id)
-    logits, finite = forward_model(config, model, token_buf, cache, return_finite=True)
+    logits, finite = forward_model(
+        config,
+        model,
+        token_buf,
+        cache,
+        interventions=interventions,
+        probe=probe,
+        return_finite=True,
+    )
     return _sample_checked(logits[0, -1], finite, sampling, generator)
 
 
 def _sample_checked(
-    logits: Tensor, finite: Tensor, sampling: Sampling = Sampling(), generator: torch.Generator | None = None
+    logits: Tensor,
+    finite: Tensor,
+    sampling: Sampling = Sampling(),
+    generator: torch.Generator | None = None,
+    greedy_pair: Tensor | None = None,
 ) -> int:
     """Pick the next token and verify pre-softcap finiteness in a single device-to-host transfer."""
     if sampling.temperature == 0:
-        token, is_finite = torch.stack([logits.argmax(), finite.to(torch.long)]).tolist()
+        pair = torch.stack([logits.argmax(), finite.to(torch.long)]) if greedy_pair is None else greedy_pair
+        token, is_finite = pair.tolist()
         if not is_finite:
             raise NonFiniteLogitsError("the logits are not all finite before the softcap")
         return token

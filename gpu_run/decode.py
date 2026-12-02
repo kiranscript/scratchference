@@ -14,7 +14,9 @@ from scratchference.loading import Model
 from scratchference.model import prefill
 
 PROFILE_SCOPE = "_scratchference_profile_target"
-LAUNCH_EVENTS = frozenset({"cudaLaunchKernel", "cudaLaunchKernelExC", "cuLaunchKernel", "cudaGraphLaunch"})
+LAUNCH_EVENTS = frozenset(
+    {"cudaLaunchKernel", "cudaLaunchKernelExC", "cuLaunchKernel", "cuLaunchKernelEx", "cudaGraphLaunch"}
+)
 SYNC_EVENTS = frozenset({"cudaStreamSynchronize", "cudaDeviceSynchronize", "cudaEventSynchronize"})
 D2H_EVENTS = frozenset({"aten::item", "aten::_local_scalar_dense"})
 

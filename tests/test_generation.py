@@ -135,3 +135,46 @@ def test_decode_step_raises_non_finite_logits_error_before_softcap(checkpoint, s
 
     with pytest.raises(NonFiniteLogitsError, match="not all finite"):
         decode_step(config, model, cache, token_buf, prompt_ids()[-1], sampling)
+
+
+def test_generate_supports_interventions_probe_and_explicit_eager_fallback_on_cpu(checkpoint):
+    from scratchference.interventions import Interventions
+
+    config = engine_config()
+    model = load_model(checkpoint, config)
+    tokens = prompt_ids()
+
+    baseline = generate(config, model, tokens, max_new_tokens=4, sampling=GREEDY, use_cuda_graph=False)
+    default = generate(config, model, tokens, max_new_tokens=4, sampling=GREEDY)
+    assert default.token_ids == baseline.token_ids
+
+    events = []
+
+    class RecordingProbe:
+        def on_attention_residual(self, layer_index, pass_index, name, weights):
+            events.append(("res", layer_index, pass_index, name))
+
+        def on_message_gate(self, layer_index, pass_index, channel, x, message, forget, gain):
+            events.append(("gate", layer_index, pass_index, channel))
+
+        def on_kv(self, layer_index, pass_index, k, v):
+            events.append(("kv", layer_index, pass_index))
+
+        def on_moe_routing(self, layer_index, pass_index, chosen, weights, num_experts):
+            events.append(("moe", layer_index, pass_index))
+
+    ablated = generate(
+        config,
+        model,
+        tokens,
+        max_new_tokens=4,
+        sampling=GREEDY,
+        interventions=Interventions(loop_top_k=(1, 1, 1)),
+        probe=RecordingProbe(),
+        use_cuda_graph=True,  # Interventions/probe force eager fallback even if graph is requested.
+    )
+    assert len(ablated.token_ids) == 4
+    assert len(events) > 0
+
+    with pytest.raises(RuntimeError, match="CUDA"):
+        generate(config, model, tokens, max_new_tokens=2, sampling=GREEDY, use_cuda_graph=True)

@@ -94,6 +94,7 @@ def test_summarize_profiler_events_counts_cuda_kernels_syncs_and_d2h():
         # Async CUDA kernel finishing after CPU scope returns is still counted.
         ev("elementwise_kernel", cuda, 150.0, 90.0, 130.0),
         ev("cudaLaunchKernel", cpu, 0.0, 22.0, 24.0),
+        ev("cuLaunchKernelEx", cpu, 0.0, 24.0, 25.0),
         ev("cudaGraphLaunch", cpu, 0.0, 25.0, 27.0),
         ev("cudaStreamSynchronize", cpu, 0.0, 50.0, 60.0),
         ev("Memcpy DtoH (Device -> Pinned)", cpu, 0.0, 65.0, 70.0),
@@ -106,7 +107,7 @@ def test_summarize_profiler_events_counts_cuda_kernels_syncs_and_d2h():
 
     assert summary == {
         "gpu_kernels": 2,
-        "host_launches": 2,
+        "host_launches": 3,
         "host_syncs": 1,
         "d2h_reads": 2,
         "gpu_busy_ms": pytest.approx(0.4),
@@ -351,3 +352,120 @@ def test_moe_decode_on_cuda_has_zero_host_syncs():
             expected = layer_mod.moe(cfg, layer, x, batched=False)
             actual = layer_mod.moe(cfg, layer, x)
             assert (actual - expected).abs().max().item() < 1e-3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_graph_decode_matches_eager_for_64_greedy_steps_on_tiny_config(checkpoint):
+    import dataclasses
+    from tiny import prompt
+
+    from scratchference.generation import Sampling, generate
+    from scratchference.loading import Placement
+
+    config = dataclasses.replace(engine_config(prefill_chunk_size=5, max_context_length=256), eos_token_id=-1)
+    model = load_model(checkpoint, config, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    prompt_ids = prompt()[0].tolist()
+    greedy = Sampling(temperature=0)
+
+    eager = generate(config, model, prompt_ids, max_new_tokens=65, sampling=greedy, use_cuda_graph=False)
+    graph = generate(config, model, prompt_ids, max_new_tokens=65, sampling=greedy, use_cuda_graph=True)
+
+    assert len(eager.token_ids) == 65
+    assert graph.token_ids == eager.token_ids
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_graph_sampled_non_finite_and_eager_fallback_on_cuda(checkpoint):
+    import dataclasses
+    from tiny import prompt
+
+    from scratchference.cache import Cache
+    from scratchference.generation import Sampling, decode_step, generate
+    from scratchference.interventions import Interventions
+    from scratchference.loading import Placement
+    from scratchference.model import NonFiniteLogitsError, prefill
+
+    config = dataclasses.replace(engine_config(prefill_chunk_size=5, max_context_length=128), eos_token_id=-1)
+    model = load_model(checkpoint, config, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    prompt_ids = prompt()[0].tolist()
+    sampled = Sampling(temperature=1.0, top_k=4, top_p=0.9)
+
+    eager = generate(
+        config, model, prompt_ids, max_new_tokens=16, sampling=sampled,
+        generator=torch.Generator().manual_seed(7), use_cuda_graph=False,
+    )
+    graph = generate(
+        config, model, prompt_ids, max_new_tokens=16, sampling=sampled,
+        generator=torch.Generator().manual_seed(7), use_cuda_graph=True,
+    )
+    assert graph.token_ids == eager.token_ids
+
+    # Interventions and probes fall back to eager without attaching a CUDA graph.
+    probe_events = []
+
+    class RecordingProbe:
+        def on_attention_residual(self, layer_index, pass_index, name, weights):
+            probe_events.append((layer_index, pass_index, name))
+
+        def on_message_gate(self, layer_index, pass_index, channel, x, message, forget, gain):
+            pass
+
+        def on_kv(self, layer_index, pass_index, k, v):
+            pass
+
+        def on_moe_routing(self, layer_index, pass_index, chosen, weights, num_experts):
+            pass
+
+    cache = Cache(config)
+    prefill(config, model, torch.tensor([prompt_ids], device="cuda"), cache)
+    token_buf = torch.empty((1, 1), dtype=torch.long, device="cuda")
+    decode_step(
+        config, model, cache, token_buf, prompt_ids[-1], Sampling(temperature=0),
+        interventions=Interventions(loop_top_k=(1, 1, 1)), probe=RecordingProbe(), use_cuda_graph=True,
+    )
+    assert len(probe_events) > 0
+    assert not hasattr(cache, "_decode_graph")
+
+    # NonFiniteLogitsError still triggers under CUDA graph decode (including on replay of an already-captured graph).
+    bad_model = load_model(checkpoint, config, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    bad_cache = Cache(config)
+    prefill(config, bad_model, torch.tensor([prompt_ids], device="cuda"), bad_cache)
+    decode_step(config, bad_model, bad_cache, token_buf, prompt_ids[-1], Sampling(temperature=0), use_cuda_graph=True)
+    bad_model.unembedding[3] = float("inf")
+    with pytest.raises(NonFiniteLogitsError, match="not all finite"):
+        decode_step(config, bad_model, bad_cache, token_buf, prompt_ids[-1], Sampling(temperature=0), use_cuda_graph=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_graph_decode_has_one_graph_launch_and_handles_simulated_split(checkpoint):
+    import dataclasses
+    from tiny import prompt
+
+    from gpu_run.decode import profile_model_decode_step
+    from scratchference.cache import Cache
+    from scratchference.cuda_graph import CudaGraphDecoder
+    from scratchference.generation import Sampling, generate, sample
+    from scratchference.loading import Placement
+    from scratchference.model import prefill
+
+    config = dataclasses.replace(engine_config(prefill_chunk_size=5, max_context_length=256), eos_token_id=-1)
+    model = load_model(checkpoint, config, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    prompt_ids = prompt()[0].tolist()
+
+    step_profile = profile_model_decode_step(config, model, prompt_ids, "cuda", iters=3)
+    assert step_profile["host_syncs"] == 1
+    assert step_profile["host_launches"] <= 5, step_profile
+
+    # Simulate the two-GPU split inside the loop (split=4 on the 8-layer tiny config -> 6 segments on one GPU).
+    eager = generate(config, model, prompt_ids, max_new_tokens=65, sampling=Sampling(temperature=0), use_cuda_graph=False)
+    cache = Cache(config)
+    first_logits = prefill(config, model, torch.tensor([prompt_ids], device="cuda"), cache)
+    tokens = [sample(first_logits[0, -1], Sampling(temperature=0))]
+    decoder = CudaGraphDecoder(config, model, split_layer=4)
+    assert len(decoder._segments) == 6
+    while len(tokens) < 65:
+        logits, finite, greedy_pair = decoder.step(cache, tokens[-1])
+        tok, is_finite = greedy_pair.tolist()
+        assert is_finite
+        tokens.append(tok)
+    assert tokens == eager.token_ids

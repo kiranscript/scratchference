@@ -63,6 +63,7 @@ class LayerApplicationCache:
         self.length = 0  # tokens seen, which for a local layer is more than it keeps
         self._keys_values: tuple[Tensor, Tensor] | None = None
         self._convolution_inputs: dict[str, Tensor] = {}
+        self._ring = False
 
     def extend_keys_values(self, keys: Tensor, values: Tensor) -> tuple[Tensor, Tensor]:
         """Take new tokens' keys and values, [batch, kv heads, sequence, head dim].
@@ -80,26 +81,29 @@ class LayerApplicationCache:
             self.length += new
             return tuple(room[:, :, : self.length] for room in self._keys_values)
 
-        width = self.window
-        if self._keys_values is None:
-            self._keys_values = tuple(x.new_zeros(*x.shape[:2], width, x.shape[3]) for x in (keys, values))
-            for room, x in zip(self._keys_values, (keys, values)):
-                _write_ring(room, x, self.length, width)
-            self.length += new
-            return keys, values
+        if self._ring and self._keys_values is not None:
+            self._keys_values = tuple(_unroll_ring(room, self.length, self.window) for room in self._keys_values)
+            self._ring = False
 
-        past = (_read_ring_oldest_first(room, self.length, width) for room in self._keys_values)
-        if new > 0:
-            out = tuple(torch.cat([*parts, x], dim=2) if parts else x for parts, x in zip(past, (keys, values)))
-        else:
-            out = tuple(
-                parts[0] if len(parts) == 1 else (torch.cat(parts, dim=2) if parts else x)
-                for parts, x in zip(past, (keys, values))
-            )
-        for room, x in zip(self._keys_values, (keys, values)):
-            _write_ring(room, x, self.length, width)
+        if self._keys_values is not None:
+            keys, values = (torch.cat(pair, dim=2) for pair in zip(self._keys_values, (keys, values)))
+        # Copies, so that the tokens the window has passed can be freed.
+        self._keys_values = tuple(x[:, :, max(x.shape[2] - self.window + 1, 0) :].clone() for x in (keys, values))
         self.length += new
-        return out
+        return keys, values
+
+    def to_static_ring(self) -> None:
+        """Convert a local cache's kept entries once into a fixed `window`-slot ring buffer for static decode."""
+        if self.window is None or self._ring or self._keys_values is None:
+            return
+        width = self.window
+        rings = []
+        for x in self._keys_values:
+            room = x.new_zeros(*x.shape[:2], width, x.shape[3])
+            _write_ring(room, x, self.length - x.shape[2], width)
+            rings.append(room)
+        self._keys_values = (rings[0], rings[1])
+        self._ring = True
 
     def step_keys_values_static(
         self, keys: Tensor, values: Tensor, position: Tensor, bucket_len: int
@@ -147,16 +151,16 @@ def _write_ring(room: Tensor, x: Tensor, start_pos: int, width: int) -> None:
         room[:, :, : write - first] = tail[:, :, first:]
 
 
-def _read_ring_oldest_first(room: Tensor, length: int, width: int) -> list[Tensor]:
-    """Slices of `room` covering the last `min(length, width - 1)` tokens in oldest-first order."""
+def _unroll_ring(room: Tensor, length: int, width: int) -> Tensor:
+    """Materialize the last `min(length, width - 1)` ring entries oldest-first in a contiguous tensor."""
     if length == 0 or width <= 1:
-        return []
+        return room[:, :, :0].clone()
     if length <= width - 1:
-        return [room[:, :, :length]]
+        return room[:, :, :length].clone()
     hole = length % width
     parts = []
     if hole + 1 < width:
         parts.append(room[:, :, hole + 1 :])
     if hole > 0:
         parts.append(room[:, :, :hole])
-    return parts
+    return torch.cat(parts, dim=2) if len(parts) > 1 else parts[0].clone()

@@ -207,10 +207,12 @@ def test_static_ring_and_bucketed_attention_match_eager_decode(model, expected):
         if entry.window is None:
             for room in entry._keys_values:
                 room[:, :, entry.length : bucket_len].zero_()
+        else:
+            entry.to_static_ring()
 
     outs = []
     start, end = config.loop_layer_index_start, config.loop_layer_index_end
-    for tok in tokens[:, 6:].split(1, dim=1):
+    for tok in tokens[:, 6:-1].split(1, dim=1):
         pos_val = cache.length
         pos = torch.tensor([pos_val], dtype=torch.long)
         emb = rms_norm(model.embedding[tok].float(), config.rms_norm_eps) * model.embed_norm
@@ -239,5 +241,7 @@ def test_static_ring_and_bucketed_attention_match_eager_decode(model, expected):
         final = attention_residual(model.output_query, state[1], state[0])
         outs.append(unembed(config, model, final))
 
+    # Switching back to eager on the last token unrolls the ring seamlessly.
+    outs.append(forward_model(config, model, tokens[:, -1:], cache))
     actual = torch.cat(outs, dim=1)
     assert max_abs_diff(actual, expected[:, 6:]) <= MODEL_PARITY_MAX_ABS_DIFF
