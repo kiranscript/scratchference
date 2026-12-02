@@ -39,6 +39,7 @@ def forward_layer(
     record_chosen: Callable[[Tensor], None] | None = None,
     probe: Probe | None = None,
     check_positions: bool = True,
+    bucket_len: int | None = None,
 ) -> Tensor:
     """Apply a physical layer once.
 
@@ -117,6 +118,7 @@ def forward_layer(
         shared_kv=shared_kv,
         record_kv=record_kv,
         on_kv=None if probe is None else partial(probe.on_kv, layer.index, pass_index),
+        bucket_len=bucket_len,
     )
     attention_output = short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn"))
     attention_output = rounded(attention_output, compute)
@@ -290,6 +292,7 @@ def attention(
     shared_kv: tuple[Tensor, Tensor] | None = None,
     record_kv: Callable[[Tensor, Tensor], None] | None = None,
     on_kv: Callable[[Tensor, Tensor], None] | None = None,
+    bucket_len: int | None = None,
 ) -> Tensor:
     """Causal attention with relative-position logits, an attention sink and a gated output.
 
@@ -319,6 +322,7 @@ def attention(
     if is_global:
         q = log_scale(config, q, positions)
     q = q.transpose(1, 2)
+    static = bucket_len is not None and entry is not None and shared_kv is None
     if shared_kv is not None:
         k, v = shared_kv
     else:
@@ -331,15 +335,15 @@ def attention(
         if on_kv is not None:
             on_kv(k, v)
         if entry is not None:
-            k, v = entry.extend_keys_values(k, v)
+            k, v = (
+                entry.step_keys_values_static(k, v, positions, bucket_len)
+                if static
+                else entry.extend_keys_values(k, v)
+            )
         if record_kv is not None:
             record_kv(k, v)
     keys = k.shape[2]
 
-    # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
-    # The queries are the last of the keys' tokens.
-    places = torch.arange(keys, device=query_input.device)
-    distance = places[-length:, None] - places[None, :]
     # The logits are in the compute precision until the softmax, so what is added to them in place is rounded to it.
     logits = grouped_matmul(q.to(compute), k.transpose(2, 3))
     logits *= config.head_dim**-0.5
@@ -348,13 +352,27 @@ def attention(
     relative_states = rounded(l2_clip(relative_states, config.rel_l2_clip_threshold), compute)
     if is_global:
         relative_states = log_scale(config, relative_states, positions)
-    # No query here reaches keys before `near` within the relative extent, so their relative logits aren't computed.
     profile_bank = weights["attn.rel_logits_proj.proj"]
-    near = max(keys - length - profile_bank.shape[1] + 1, 0)
-    logits[..., near:] += relative_logits(profile_bank, relative_states, distance[:, near:])
-    visible = distance >= 0
-    if not is_global:
-        visible &= distance < config.sliding_window_size
+    if static:
+        slots = torch.arange(keys, device=query_input.device)
+        if is_global:
+            distance = positions[:, None] - slots[None, :]
+            visible = distance >= 0
+        else:
+            distance = (positions[:, None] - slots[None, :]) % keys
+            visible = distance <= positions[:, None]
+        logits += relative_logits(profile_bank, relative_states, distance)
+    else:
+        # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
+        # The queries are the last of the keys' tokens.
+        places = torch.arange(keys, device=query_input.device)
+        distance = places[-length:, None] - places[None, :]
+        # No query here reaches keys before `near` within the relative extent, so their relative logits aren't computed.
+        near = max(keys - length - profile_bank.shape[1] + 1, 0)
+        logits[..., near:] += relative_logits(profile_bank, relative_states, distance[:, near:])
+        visible = distance >= 0
+        if not is_global:
+            visible &= distance < config.sliding_window_size
     logits.masked_fill_(~visible, float("-inf"))
 
     # The sink is one more logit per query, with a zero value: it only absorbs probability.

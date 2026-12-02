@@ -175,3 +175,69 @@ def test_a_global_layer_keeps_every_position():
         keys, values = entry.extend_keys_values(chunk, -chunk)
 
     assert torch.equal(keys, places) and torch.equal(values, -places)
+
+
+def test_convolution_cache_updates_buffer_in_place():
+    entry = Cache(engine_config()).layer_application(0, 0)
+    first = torch.arange(1, 7, dtype=torch.float32).view(1, 3, 2)
+    out1 = entry.extend_convolution("attn", first, taps=4)
+    buf = entry._convolution_inputs["attn"]
+    ptr = buf.data_ptr()
+    assert torch.equal(out1, torch.cat([torch.zeros(1, 3, 2), first], dim=1))
+
+    second = torch.tensor([[[7.0, 8.0]]])
+    out2 = entry.extend_convolution("attn", second, taps=4)
+    assert entry._convolution_inputs["attn"] is buf
+    assert buf.data_ptr() == ptr
+    assert torch.equal(out2, torch.cat([first, second], dim=1))
+
+
+def test_static_ring_and_bucketed_attention_match_eager_decode(model, expected):
+    from scratchference.layer import block_states_after, forward_layer, loop_messages, rms_norm
+    from scratchference.model import attention_residual, unembed
+    from scratchference.precision import rounded
+
+    config = engine_config()
+    tokens = prompt()
+    cache = Cache(config)
+    prefill(config, model, tokens[:, :6], cache)
+    # Prepare static buffers and zero the global tail up to the bucket length.
+    bucket_len = 16
+    for entry in cache._layer_applications.values():
+        if entry.window is None:
+            for room in entry._keys_values:
+                room[:, :, entry.length : bucket_len].zero_()
+
+    outs = []
+    start, end = config.loop_layer_index_start, config.loop_layer_index_end
+    for tok in tokens[:, 6:].split(1, dim=1):
+        pos_val = cache.length
+        pos = torch.tensor([pos_val], dtype=torch.long)
+        emb = rms_norm(model.embedding[tok].float(), config.rms_norm_eps) * model.embed_norm
+        emb = rounded(emb, model.layers[0].compute_dtype)
+        state = (emb, emb.unsqueeze(-2)[..., :0, :])
+        for layer in model.layers[:start]:
+            out = forward_layer(config, layer, *state, pos, 0, None, cache, check_positions=False, bucket_len=bucket_len)
+            state = (out, block_states_after(config, layer.index, state[1], state[0]))
+        after_prelude = state
+        after_pass = None
+        for p in range(config.loop_num_passes):
+            state = after_prelude if p > 0 else state
+            prev = after_pass
+            for layer in model.layers[start:end]:
+                msgs = None if p == 0 else loop_messages(config, layer, prev[1], prev[0])
+                out = forward_layer(
+                    config, layer, *state, pos, p, msgs, cache, check_positions=False, bucket_len=bucket_len
+                )
+                state = (out, block_states_after(config, layer.index, state[1], state[0]))
+            after_pass = state
+        for layer in model.layers[end:]:
+            out = forward_layer(config, layer, *state, pos, 0, None, cache, check_positions=False, bucket_len=bucket_len)
+            state = (out, block_states_after(config, layer.index, state[1], state[0]))
+        for entry in cache._layer_applications.values():
+            entry.length += 1
+        final = attention_residual(model.output_query, state[1], state[0])
+        outs.append(unembed(config, model, final))
+
+    actual = torch.cat(outs, dim=1)
+    assert max_abs_diff(actual, expected[:, 6:]) <= MODEL_PARITY_MAX_ABS_DIFF
