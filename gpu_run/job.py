@@ -65,6 +65,7 @@ class Sizes:
 REHEARSAL = Sizes(short_passage=64, long_passage=96, long_context_from=64, context=128, max_new_tokens=4)
 STUDY_REHEARSAL = Sizes(short_passage=6, long_passage=10, long_context_from=5)
 DECODE_REHEARSAL = Sizes(decode_prompts=(8, 16), decode_new_tokens=4)
+SELFDRAFT_REHEARSAL = Sizes(short_passage=12, long_passage=16, long_context_from=6)
 
 
 class StageFailed(Exception):
@@ -190,8 +191,8 @@ class Job:
         sizes: Sizes | None = None,
         study: str | None = None,
     ):
-        if study not in (None, "loop", "moe", "all", "decode"):
-            raise ValueError(f"study must be None, 'loop', 'moe', 'all' or 'decode', not {study!r}")
+        if study not in (None, "loop", "moe", "all", "selfdraft", "decode"):
+            raise ValueError(f"study must be None, 'loop', 'moe', 'all', 'selfdraft' or 'decode', not {study!r}")
         self.scratch = scratch
         self.device = device
         self.on_gpu = device == "cuda"
@@ -205,6 +206,8 @@ class Job:
             self.sizes = Sizes()
         elif self.study == "decode":
             self.sizes = DECODE_REHEARSAL
+        elif self.study == "selfdraft":
+            self.sizes = SELFDRAFT_REHEARSAL
         elif self.study is not None:
             self.sizes = STUDY_REHEARSAL
         else:
@@ -230,6 +233,13 @@ class Job:
                 ("preflights", self.preflights),
                 ("download", self.download),
                 ("decode", self.decode),
+            ]
+        if self.study == "selfdraft":
+            return [
+                ("preflights", self.preflights),
+                ("download", self.download),
+                ("self-draft sweep", self.self_draft_sweep),
+                ("summary", self.self_draft_summary),
             ]
         if self.study is not None:
             return [
@@ -545,6 +555,74 @@ class Job:
         summary_path.write_text(render_study_summary(report), encoding="utf-8")
         shutil.rmtree(self.scratch / "baseline_log_probs", ignore_errors=True)
         print(f"wrote {summary_path.name} and cleaned up baseline scratch", flush=True)
+
+    def self_draft_sweep(self, report: dict) -> None:
+        from gpu_run.ablations import TIER_A_PASSAGES, TIER_B_PASSAGE
+        from gpu_run.self_draft import (
+            aggregate_self_draft,
+            cache_footprint,
+            measure_passage_self_draft,
+            model_byte_profile,
+            recommend_go_no_go,
+        )
+
+        started = time.monotonic()
+        config, model = self.engine
+        load_seconds = round(time.monotonic() - started, 1)
+        sconv_taps = int(model.layers[0].weights["attn_sconv.weight"].shape[-1])
+        byte_profile = model_byte_profile(config, model)
+        study_report = report["study"] = {
+            "name": self.study,
+            "device": self.device,
+            "compute_dtype": str(self.placement.compute_dtype),
+            "load_seconds": load_seconds,
+            "gpu_memory_after_loading_gib": self.gpu_memory_gib(torch.cuda.memory_allocated),
+            "sizes": dataclasses.asdict(self.sizes),
+            "tier_a_passages": list(TIER_A_PASSAGES),
+            "tier_b_passage": TIER_B_PASSAGE,
+            "byte_profile": byte_profile,
+            "cache_footprint": cache_footprint(config, self.placement, sconv_taps=sconv_taps),
+            "passages": {},
+            "aggregate": None,
+            "recommendation": None,
+        }
+
+        passages = [
+            *[(name, self.sizes.short_passage, 0) for name in TIER_A_PASSAGES],
+            (TIER_B_PASSAGE, self.sizes.long_passage, self.sizes.long_context_from),
+        ]
+        for name, limit, from_position in passages:
+            token_ids = self.chat.encode((PASSAGES / f"{name}.txt").read_text(encoding="utf-8"))[:limit]
+            measured = measure_passage_self_draft(
+                config,
+                model,
+                token_ids,
+                passage=name,
+                from_position=from_position,
+                byte_profile=byte_profile,
+            )
+            study_report["passages"][name] = measured
+            write_report(report, self.results)
+            d1 = measured["drafts"]["1"]["agreement_rate"]
+            d2 = measured["drafts"]["2"]["agreement_rate"]
+            print(f"selfdraft {name}: 1-pass agree={d1:.3f}, 2-pass agree={d2:.3f}", flush=True)
+
+        aggregate = aggregate_self_draft(study_report["passages"], byte_profile)
+        study_report["aggregate"] = aggregate
+        study_report["recommendation"] = recommend_go_no_go(aggregate)
+        write_report(report, self.results)
+
+    def self_draft_summary(self, report: dict) -> None:
+        from gpu_run.self_draft import render_self_draft_html, render_self_draft_markdown
+
+        study = report.get("study")
+        if not isinstance(study, dict) or not study.get("passages"):
+            raise StageFailed("self-draft sweep must complete before summary")
+        summary_path = self.results.parent / "summary.md"
+        html_path = self.results.parent / "self_draft.html"
+        summary_path.write_text(render_self_draft_markdown(report), encoding="utf-8")
+        html_path.write_text(render_self_draft_html(report), encoding="utf-8")
+        print(f"wrote {summary_path.name} and {html_path.name}", flush=True)
 
 
 def _md_table(headers: list[str], rows: list[list[str]]) -> list[str]:
@@ -932,7 +1010,7 @@ def main() -> None:
     parser.add_argument("--results", type=Path, required=True, help="the report, a JSON file")
     parser.add_argument("--scratch", type=Path, required=True, help="a directory on temporary disk")
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
-    parser.add_argument("--study", choices=["loop", "moe", "all", "decode"], default=None)
+    parser.add_argument("--study", choices=["loop", "moe", "all", "selfdraft", "decode"], default=None)
     arguments = parser.parse_args()
     job = Job(arguments.scratch, arguments.device, arguments.results, study=arguments.study)
     if not run_stages(job.stages(), arguments.results):
