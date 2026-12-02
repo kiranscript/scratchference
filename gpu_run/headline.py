@@ -268,9 +268,19 @@ def measure_scratchference_headline(
     devices = _model_cuda_devices(model)
     on_gpu = bool(devices)
 
-    # One tiny warmup outside timing avoids blaming prompt 0 for Triton JIT / cuBLAS setup.
+    # One tiny warmup outside timing avoids blaming prompt 0 for Triton JIT / cuBLAS setup,
+    # and warms every global length bucket the timed prompts will visit.
     first_prompt = next(iter(prompts_by_length.values()))
     generate(bench_config, model, first_prompt[: min(8, len(first_prompt))], 2, greedy)
+    if on_gpu and (decoder := getattr(model, "_decode_graph", None)) is not None:
+        from scratchference.cuda_graph import bucket_length
+
+        needed_buckets = {
+            bucket_length(len(p) + step, bench_config.max_context_length)
+            for p in prompts_by_length.values()
+            for step in range(1, max_new_tokens)
+        }
+        decoder.warm_buckets(needed_buckets)
 
     entries: list[dict] = []
     with monitor_factory(enabled=on_gpu) as monitor:
@@ -383,6 +393,12 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+class _HttpError(RuntimeError):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def _http_json(url: str, payload: dict | None = None, timeout: float = 600.0) -> tuple[int, dict]:
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"} if data is not None else {}
@@ -392,7 +408,7 @@ def _http_json(url: str, payload: dict | None = None, timeout: float = 600.0) ->
             return int(resp.status), json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         body = err.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {err.code} from {url}: {body[:500]}") from err
+        raise _HttpError(int(err.code), f"HTTP {err.code} from {url}: {body[:500]}") from err
 
 
 class SubprocessLlamacppRunner:
@@ -445,6 +461,9 @@ class SubprocessLlamacppRunner:
                         status, body = _http_json(f"{base_url}/health", timeout=2.0)
                         if status == 200 and body.get("status") == "ok":
                             break
+                    except _HttpError as err:
+                        if err.code != 503:
+                            raise
                     except (urllib.error.URLError, OSError, ValueError):
                         pass
                     if time.monotonic() > deadline:
@@ -528,23 +547,27 @@ def run_llamacpp_headline(
 
 def run_scratchference_subprocess(
     checkpoint: Path,
-    tokenizer_dir: Path,
     prompts_by_length: dict[int, list[int]],
     max_new_tokens: int,
     work_dir: Path,
     *,
-    on_gpu: bool,
+    placement: Placement = Placement(),
 ) -> dict:
     """Run `measure_scratchference_headline` in a fresh subprocess so CUDA contexts/graphs free on exit."""
     work_dir.mkdir(parents=True, exist_ok=True)
     prompts_path = work_dir / "headline_prompts.json"
     out_path = work_dir / "scratchference_headline.json"
     prompts_path.write_text(json.dumps({str(k): v for k, v in prompts_by_length.items()}), encoding="utf-8")
+    compute_dtype = str(placement.compute_dtype).removeprefix("torch.")
     cmd = [
         sys.executable, "-m", "gpu_run.headline", "--run-scratchference",
-        "--checkpoint", str(checkpoint), "--tokenizer-dir", str(tokenizer_dir),
+        "--checkpoint", str(checkpoint),
         "--prompts-json", str(prompts_path), "--max-new-tokens", str(max_new_tokens),
-        "--out", str(out_path), "--device", "cuda" if on_gpu else "cpu",
+        "--out", str(out_path),
+        "--first-device", placement.first_device,
+        "--second-device", placement.second_device,
+        "--split", str(placement.split),
+        "--compute-dtype", compute_dtype,
     ]
     subprocess.run(cmd, check=True)
     return json.loads(out_path.read_text(encoding="utf-8"))
@@ -554,29 +577,27 @@ def _cli_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Scratchference headline helper")
     parser.add_argument("--run-scratchference", action="store_true", required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--tokenizer-dir", type=Path, required=True)
     parser.add_argument("--prompts-json", type=Path, required=True)
     parser.add_argument("--max-new-tokens", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
+    parser.add_argument("--first-device", default="cpu")
+    parser.add_argument("--second-device", default="cpu")
+    parser.add_argument("--split", type=int, default=13)
+    parser.add_argument("--compute-dtype", choices=["float32", "float16", "bfloat16"], default="float32")
     args = parser.parse_args(argv)
 
     config = Config()
-    placement = (
-        Placement("cuda:0", "cuda:1", split=13, compute_dtype=torch.float16)
-        if args.device == "cuda"
-        else Placement()
+    placement = Placement(
+        args.first_device,
+        args.second_device,
+        split=args.split,
+        compute_dtype=getattr(torch, args.compute_dtype),
     )
     model = load_model(args.checkpoint, config, placement)
     raw_prompts = json.loads(args.prompts_json.read_text(encoding="utf-8"))
     prompts = {int(k): [int(t) for t in v] for k, v in raw_prompts.items()}
     measured = measure_scratchference_headline(config, model, prompts, args.max_new_tokens)
     args.out.write_text(json.dumps(measured, indent=2), encoding="utf-8")
-
-
-if __name__ == "__main__":
-    _cli_main()
-
 
 
 def measure_code_size(src_dir: Path) -> dict:
@@ -1074,4 +1095,8 @@ def render_headline_html(report: dict) -> str:
 </body>
 </html>
 """
+
+
+if __name__ == "__main__":
+    _cli_main()
 

@@ -1,7 +1,7 @@
 """A prompt's token ids in, new token ids out: prefill, then sample and decode a token at a time."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 import torch
@@ -66,7 +66,8 @@ def generate(
         raise ValueError(f"max_new_tokens must be at least 1, not {max_new_tokens}")
     asked = f"{len(prompt_ids)} prompt tokens and up to {max_new_tokens} new ones"
     check_context_length(config, len(prompt_ids) + max_new_tokens, asked)
-    cache = Cache(config)
+    use_graph = max_new_tokens > 1 and _should_use_cuda_graph(model, None, interventions, probe, use_cuda_graph)
+    cache = Cache(config, global_capacity=len(prompt_ids) if use_graph else None)
     token_buf = torch.empty((1, 1), dtype=torch.long, device=model.embedding.device)
 
     # `sample` brings the logits to the CPU, so the clock is read only after the device has finished with them.
@@ -81,6 +82,8 @@ def generate(
     )
     token_ids = [sample(logits[0, -1], sampling, generator)]
     prefilled = perf_counter()
+    decoder_before = getattr(model, "_decode_graph", None)
+    captured_before = 0.0 if decoder_before is None else decoder_before.capture_seconds
     while token_ids[-1] != config.eos_token_id and len(token_ids) < max_new_tokens:
         token_ids.append(
             decode_step(
@@ -96,13 +99,18 @@ def generate(
                 use_cuda_graph=use_cuda_graph,
             )
         )
-    decode_seconds = perf_counter() - prefilled if len(token_ids) > 1 else 0.0
+    if len(token_ids) > 1:
+        decoder_after = getattr(model, "_decode_graph", None)
+        captured_after = 0.0 if decoder_after is None else decoder_after.capture_seconds
+        decode_seconds = max((perf_counter() - prefilled) - (captured_after - captured_before), 1e-9)
+    else:
+        decode_seconds = 0.0
     return Generation(token_ids, prefilled - start, decode_seconds)
 
 
 def _should_use_cuda_graph(
     model: Model,
-    token_buf: Tensor,
+    token_buf: Tensor | None,
     interventions: Interventions | None,
     probe: Probe | None,
     use_cuda_graph: bool | None,
@@ -111,7 +119,7 @@ def _should_use_cuda_graph(
         return False
     supported = (
         model.embedding.device.type == "cuda"
-        and token_buf.shape == (1, 1)
+        and (token_buf is None or token_buf.shape == (1, 1))
         and model.output_query.device == model.norm.device == model.unembedding.device
     )
     if use_cuda_graph is True and not supported:
@@ -137,10 +145,12 @@ def decode_step(
         from scratchference.cuda_graph import CudaGraphDecoder
 
         check_limits(config, cache.length, 1, 1)
-        decoder = getattr(cache, "_decode_graph", None)
-        if decoder is None or decoder.config != config or decoder.model is not model:
+        graph_key = replace(config, eos_token_id=0, prefill_chunk_size=0)
+        decoder = getattr(model, "_decode_graph", None)
+        if decoder is None or getattr(decoder, "_config_key", None) != graph_key:
             decoder = CudaGraphDecoder(config, model, token_buf=token_buf)
-            cache._decode_graph = decoder  # type: ignore[attr-defined]
+            decoder._config_key = graph_key  # type: ignore[attr-defined]
+            model._decode_graph = decoder  # type: ignore[attr-defined]
         logits, finite, greedy_pair = decoder.step(cache, token_id)
         return _sample_checked(logits[0, -1], finite, sampling, generator, greedy_pair=greedy_pair)
 

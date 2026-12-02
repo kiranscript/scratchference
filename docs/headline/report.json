@@ -363,20 +363,20 @@
       }
     },
     "code_size": {
-      "total_lines": 2211,
+      "total_lines": 2361,
       "files": {
         "__init__.py": 0,
-        "cache.py": 166,
+        "cache.py": 168,
         "chat.py": 58,
         "config.py": 54,
-        "cuda_graph.py": 305,
-        "expert_kernel.py": 290,
+        "cuda_graph.py": 418,
+        "expert_kernel.py": 306,
         "experts.py": 100,
-        "generation.py": 199,
+        "generation.py": 209,
         "interventions.py": 165,
-        "layer.py": 485,
+        "layer.py": 492,
         "loading.py": 130,
-        "model.py": 193,
+        "model.py": 195,
         "precision.py": 66
       }
     },
@@ -400,7 +400,7 @@
         "ratio_vs_nvfp4_prompt": 1.1061946902654867,
         "beat_nvfp4_on_prompt": true
       },
-      "code_size_lines": 2211
+      "code_size_lines": 2361
     }
   }
 }

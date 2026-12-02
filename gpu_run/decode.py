@@ -160,6 +160,18 @@ def measure_decode(
         "prompts": entries,
     }
 
+    if devices:
+        from scratchference.cuda_graph import bucket_length
+
+        generate(bench_config, model, _prompt_ids(base_ids, min(8, prompt_lengths[0])), 2, greedy)
+        if (decoder := getattr(model, "_decode_graph", None)) is not None:
+            needed_buckets = {
+                bucket_length(length + step, bench_config.max_context_length)
+                for length in prompt_lengths
+                for step in range(1, max_new_tokens)
+            }
+            decoder.warm_buckets(needed_buckets)
+
     for length in prompt_lengths:
         prompt_ids = _prompt_ids(base_ids, length)
         if devices:

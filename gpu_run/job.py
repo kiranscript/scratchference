@@ -673,11 +673,10 @@ class Job:
         if self.on_gpu and "engine" not in self.__dict__:
             sf_result = run_scratchference_subprocess(
                 self.checkpoint_directory / self.pin["file"],
-                self.checkpoint_directory,
                 prompts,
                 self.sizes.decode_new_tokens,
                 self.scratch / "headline_sf",
-                on_gpu=True,
+                placement=self.placement,
             )
         else:
             config, model = self.engine

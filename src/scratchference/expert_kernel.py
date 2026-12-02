@@ -11,14 +11,29 @@ from scratchference.experts import Experts, MXFP8Weight, NVFP4Weight
 # Override for tests: None selects automatically (CUDA + quantized weights + Triton), False forces the PyTorch
 # fallback, and True requires the Triton kernel.
 USE_KERNEL: bool | None = None
+_kernel_failed = False
 
 
 def _is_quantized(experts: Experts) -> bool:
     return isinstance(experts.w13, (NVFP4Weight, MXFP8Weight)) and isinstance(experts.w2, (NVFP4Weight, MXFP8Weight))
 
 
+@functools.lru_cache(maxsize=1)
 def _triton_available() -> bool:
-    return importlib.util.find_spec("triton") is not None
+    if importlib.util.find_spec("triton") is None:
+        return False
+    try:
+        import triton  # noqa: F401
+        import triton.language  # noqa: F401
+        from triton.language.extra import libdevice  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _mark_kernel_failed() -> None:
+    global _kernel_failed
+    _kernel_failed = True
 
 
 def should_use_kernel(experts: Experts, x: Tensor) -> bool:
@@ -26,14 +41,15 @@ def should_use_kernel(experts: Experts, x: Tensor) -> bool:
     if USE_KERNEL is False:
         return False
     supported = x.is_cuda and _is_quantized(experts) and experts.dtype in (torch.float16, torch.float32)
-    available = _triton_available()
     if USE_KERNEL is True:
         if not supported:
             raise RuntimeError("Triton expert kernel requires CUDA, NVFP4/MXFP8 experts, and FP16/FP32 dtype")
-        if not available:
-            raise RuntimeError("Triton expert kernel requested, but triton is not installed")
+        if not _triton_available():
+            raise RuntimeError("Triton expert kernel requested, but triton with libdevice is unavailable")
         return True
-    return supported and available
+    if not supported or _kernel_failed:
+        return False
+    return _triton_available()
 
 
 @functools.lru_cache(maxsize=1)

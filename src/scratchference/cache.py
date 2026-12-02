@@ -30,8 +30,9 @@ def check_context_length(config: Config, length: int, tokens: str) -> None:
 class Cache:
     """The KV cache of a batch of sequences: separate entries for every layer application, so every pass has its own."""
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, global_capacity: int | None = None):
         self.config = config
+        self.global_capacity = config.max_context_length if global_capacity is None else global_capacity
         self._layer_applications: dict[tuple[int, int], LayerApplicationCache] = {}
 
     @property
@@ -45,7 +46,8 @@ class Cache:
         key = layer_index, pass_index
         if key not in self._layer_applications:
             window = None if layer_index in self.config.global_layers else self.config.sliding_window_size
-            self._layer_applications[key] = LayerApplicationCache(self.config.max_context_length, window)
+            capacity = self.global_capacity if window is None else self.config.max_context_length
+            self._layer_applications[key] = LayerApplicationCache(capacity, window)
         return self._layer_applications[key]
 
 

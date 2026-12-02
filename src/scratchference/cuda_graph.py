@@ -1,11 +1,14 @@
 """CUDA-graph capture and replay for batch-1 decode, per device segment and global length bucket."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from time import perf_counter
+import weakref
 
 import torch
 from torch import Tensor
 
-from scratchference.cache import Cache, LayerApplicationCache
+from scratchference.cache import Cache, _write_ring
 from scratchference.config import Config
 from scratchference.layer import attention_residual, block_states_after, forward_layer, loop_messages, rms_norm
 from scratchference.loading import Model, PhysicalLayer
@@ -68,6 +71,8 @@ def _build_segments(config: Config, model: Model, split_layer: int | None) -> li
             kind = op[0]
             if kind == "embed":
                 defined.add("state")
+                if start == 0:
+                    defined.add("after_prelude")
             elif kind == "layer":
                 _, _, p, is_pass_start, is_prelude_end, is_pass_end = op
                 need = "after_prelude" if is_pass_start else "state"
@@ -131,15 +136,153 @@ class CudaGraphDecoder:
                 self._pos_bufs[dev] = torch.empty((1,), dtype=torch.long, device=dev)
         self._buckets: dict[int, list[torch.cuda.CUDAGraph]] = {}
         self._zeroed_global_len = 0
+        self._loaded_cache_ref: weakref.ref[Cache] | None = None
+        self._loaded_length = -1
+        self.capture_seconds = 0.0
+        self._static_cache = self._init_static_cache()
+
+    def _init_static_cache(self) -> Cache:
+        static = Cache(self.config)
+        kv_heads, head_dim = self.config.num_key_value_heads, self.config.head_dim
+        kv_channels = kv_heads * head_dim
+        for layer, pass_index in self._apps:
+            entry = static.layer_application(layer.index, pass_index)
+            dev, dtype = layer.device, layer.compute_dtype
+            width = self.config.max_context_length if entry.window is None else entry.window
+            entry._keys_values = (
+                torch.zeros(1, kv_heads, width, head_dim, dtype=dtype, device=dev),
+                torch.zeros(1, kv_heads, width, head_dim, dtype=dtype, device=dev),
+            )
+            entry._ring = entry.window is not None
+            is_global = layer.index in self.config.global_layers
+            for name, channels in (
+                ("k_sconv", kv_channels),
+                ("v_sconv", kv_channels),
+                ("attn", self.config.hidden_size),
+                ("mlp", self.config.hidden_size),
+            ):
+                taps = _sconv_taps(layer, name, is_global)
+                entry._convolution_inputs[name] = torch.zeros(1, taps - 1, channels, dtype=torch.float32, device=dev)
+        return static
+
+    def _zero_global_tail(self, start: int, end: int) -> None:
+        if start >= end:
+            return
+        for layer, pass_index in self._apps:
+            entry = self._static_cache.layer_application(layer.index, pass_index)
+            if entry.window is None and entry._keys_values is not None:
+                for room in entry._keys_values:
+                    room[:, :, start:end].zero_()
+
+    def _flush_cache(self, cache: Cache) -> None:
+        if self._loaded_cache_ref is None or self._loaded_cache_ref() is not cache:
+            cache._flush_graph = None  # type: ignore[attr-defined]
+            return
+        kv_heads, head_dim = self.config.num_key_value_heads, self.config.head_dim
+        for layer, pass_index in self._apps:
+            src = self._static_cache.layer_application(layer.index, pass_index)
+            dst = cache.layer_application(layer.index, pass_index)
+            dst.length = src.length
+            assert src._keys_values is not None
+            if dst.window is None:
+                if dst._keys_values is None or dst._keys_values[0].shape[2] < src.length:
+                    cap = max(dst.capacity, src.length)
+                    dst._keys_values = tuple(
+                        s.new_empty(1, kv_heads, cap, head_dim) for s in src._keys_values
+                    )
+                if src.length > 0:
+                    for d_room, s_room in zip(dst._keys_values, src._keys_values):
+                        d_room[:, :, : src.length].copy_(s_room[:, :, : src.length])
+            else:
+                if dst._keys_values is None:
+                    dst._keys_values = tuple(
+                        s.new_zeros(1, kv_heads, dst.window, head_dim) for s in src._keys_values
+                    )
+                    dst._ring = True
+                else:
+                    dst.to_static_ring()
+                _copy_tuple(dst._keys_values, src._keys_values)
+            for name, s_buf in src._convolution_inputs.items():
+                d_buf = dst._convolution_inputs.get(name)
+                if d_buf is None:
+                    dst._convolution_inputs[name] = s_buf.clone()
+                else:
+                    d_buf.copy_(s_buf)
+        cache._flush_graph = None  # type: ignore[attr-defined]
+        self._loaded_cache_ref = None
+        self._loaded_length = -1
+
+    def _bind_cache(self, cache: Cache, bucket_len: int) -> None:
+        active = None if self._loaded_cache_ref is None else self._loaded_cache_ref()
+        if active is cache and cache.length == self._loaded_length:
+            if bucket_len > self._zeroed_global_len:
+                self._zero_global_tail(self._zeroed_global_len, bucket_len)
+                self._zeroed_global_len = bucket_len
+            return
+        if active is not None and active is not cache:
+            self._flush_cache(active)
+
+        for layer, pass_index in self._apps:
+            src = cache.layer_application(layer.index, pass_index)
+            dst = self._static_cache.layer_application(layer.index, pass_index)
+            dst.length = src.length
+            assert dst._keys_values is not None
+            if dst.window is None:
+                if src._keys_values is not None and src.length > 0:
+                    for d_room, s_room in zip(dst._keys_values, src._keys_values):
+                        d_room[:, :, : src.length].copy_(s_room[:, :, : src.length])
+                for d_room in dst._keys_values:
+                    if src.length < bucket_len:
+                        d_room[:, :, src.length : bucket_len].zero_()
+            else:
+                if src._keys_values is None:
+                    for d_room in dst._keys_values:
+                        d_room.zero_()
+                elif src._ring:
+                    _copy_tuple(dst._keys_values, src._keys_values)
+                else:
+                    for d_room, s_room in zip(dst._keys_values, src._keys_values):
+                        d_room.zero_()
+                        _write_ring(d_room, s_room, src.length - s_room.shape[2], dst.window)
+            for name, d_buf in dst._convolution_inputs.items():
+                if name in src._convolution_inputs:
+                    d_buf.copy_(src._convolution_inputs[name])
+                else:
+                    d_buf.zero_()
+        self._zeroed_global_len = bucket_len
+        self._loaded_cache_ref = weakref.ref(cache)
+        self._loaded_length = cache.length
+        cache._flush_graph = lambda c=cache: self._flush_cache(c)  # type: ignore[attr-defined]
+
+    def _record_capture(self, bucket_len: int, pos_val: int, token_id: int) -> list[torch.cuda.CUDAGraph]:
+        t0 = perf_counter()
+        graphs = self._capture_bucket(self._static_cache, bucket_len, pos_val, token_id)
+        self.capture_seconds += perf_counter() - t0
+        self._buckets[bucket_len] = graphs
+        return graphs
+
+    def warm_buckets(self, bucket_lengths: Iterable[int]) -> None:
+        """Capture missing length buckets ahead of timing without altering caller caches."""
+        active = None if self._loaded_cache_ref is None else self._loaded_cache_ref()
+        if active is not None:
+            self._flush_cache(active)
+        for layer, pass_index in self._apps:
+            self._static_cache.layer_application(layer.index, pass_index).length = 0
+        for bucket_len in sorted(set(bucket_lengths)):
+            if bucket_len not in self._buckets:
+                if bucket_len > self._zeroed_global_len:
+                    self._zero_global_tail(self._zeroed_global_len, bucket_len)
+                    self._zeroed_global_len = bucket_len
+                self._record_capture(bucket_len, 0, 0)
+                self._loaded_cache_ref = None
+                self._loaded_length = -1
 
     def step(self, cache: Cache, token_id: int) -> tuple[Tensor, Tensor, Tensor]:
         """Run one batch-1 decode step via captured CUDA graph(s), returning `(logits, finite, greedy_pair)`."""
         pos_val = cache.length
         bucket_len = bucket_length(pos_val + 1, self.config.max_context_length)
-        graphs = self._buckets.get(bucket_len)
-        if graphs is None:
-            graphs = self._capture_bucket(cache, bucket_len, pos_val, token_id)
-            self._buckets[bucket_len] = graphs
+        self._bind_cache(cache, bucket_len)
+        graphs = self._buckets.get(bucket_len) or self._record_capture(bucket_len, pos_val, token_id)
 
         self.token_buf.fill_(token_id)
         for dev, buf in self._pos_bufs.items():
@@ -151,44 +294,11 @@ class CudaGraphDecoder:
             with torch.cuda.device(seg.device):
                 graph.replay()
 
-        for entry in cache._layer_applications.values():
-            entry.length += 1
-        return self._segments[-1].out_bufs["output"]  # type: ignore[return-value]
-
-    def _ensure_cache_buffers(self, cache: Cache, bucket_len: int) -> list[LayerApplicationCache]:
-        entries: list[LayerApplicationCache] = []
-        kv_heads, head_dim = self.config.num_key_value_heads, self.config.head_dim
-        kv_channels = kv_heads * head_dim
         for layer, pass_index in self._apps:
-            entry = cache.layer_application(layer.index, pass_index)
-            entries.append(entry)
-            dev, dtype = layer.device, layer.compute_dtype
-            if entry._keys_values is None:
-                width = self.config.max_context_length if entry.window is None else entry.window
-                entry._keys_values = (
-                    torch.zeros(1, kv_heads, width, head_dim, dtype=dtype, device=dev),
-                    torch.zeros(1, kv_heads, width, head_dim, dtype=dtype, device=dev),
-                )
-                entry._ring = entry.window is not None
-            elif entry.window is not None:
-                entry.to_static_ring()
-            elif bucket_len > self._zeroed_global_len:
-                start_zero = max(entry.length, self._zeroed_global_len)
-                if start_zero < bucket_len:
-                    for room in entry._keys_values:
-                        room[:, :, start_zero:bucket_len].zero_()
-            is_global = layer.index in self.config.global_layers
-            for name, channels in (
-                ("k_sconv", kv_channels),
-                ("v_sconv", kv_channels),
-                ("attn", self.config.hidden_size),
-                ("mlp", self.config.hidden_size),
-            ):
-                if name not in entry._convolution_inputs:
-                    taps = _sconv_taps(layer, name, is_global)
-                    entry._convolution_inputs[name] = torch.zeros(1, taps - 1, channels, dtype=torch.float32, device=dev)
-        self._zeroed_global_len = max(self._zeroed_global_len, bucket_len)
-        return entries
+            self._static_cache.layer_application(layer.index, pass_index).length += 1
+            cache.layer_application(layer.index, pass_index).length += 1
+        self._loaded_length = cache.length
+        return self._segments[-1].out_bufs["output"]  # type: ignore[return-value]
 
     def _copy_cross_group_inputs(self, seg: _Segment) -> None:
         for key, prod_idx in seg.sources.items():
@@ -215,7 +325,10 @@ class CudaGraphDecoder:
             if kind == "embed":
                 embedded = rms_norm(model.embedding[self.token_buf].float(), eps) * model.embed_norm
                 embedded = rounded(embedded, model.layers[0].compute_dtype)
-                env["state"] = (embedded, embedded.unsqueeze(-2)[..., :0, :])
+                state = (embedded, embedded.unsqueeze(-2)[..., :0, :])
+                env["state"] = state
+                if config.loop_layer_index_start == 0:
+                    env["after_prelude"] = state
             elif kind == "layer":
                 _, layer, p, is_pass_start, is_prelude_end, is_pass_end = op
                 state = env["after_prelude"] if is_pass_start else env["state"]
@@ -256,7 +369,7 @@ class CudaGraphDecoder:
     def _capture_bucket(
         self, cache: Cache, bucket_len: int, pos_val: int, token_id: int
     ) -> list[torch.cuda.CUDAGraph]:
-        entries = self._ensure_cache_buffers(cache, bucket_len)
+        entries = [cache.layer_application(layer.index, pass_index) for layer, pass_index in self._apps]
 
         # Snapshot mutable cache state before running a single warmup pass to initialize Triton/cuBLAS/pools.
         saved_convs = [(buf, buf.clone()) for entry in entries for buf in entry._convolution_inputs.values()]
