@@ -9,7 +9,7 @@ from torch import Tensor
 
 from scratchference.cache import Cache, check_limits
 from scratchference.config import Config
-from scratchference.interventions import Interventions
+from scratchference.interventions import Interventions, Probe
 from scratchference.layer import (
     attention_residual,
     block_states_after,
@@ -56,6 +56,7 @@ def forward_model(
     logits_for_last: int | None = None,
     observe: Callable[[LayerApplication], None] | None = None,
     interventions: Interventions | None = None,
+    probe: Probe | None = None,
 ) -> Tensor:
     """Next-token logits [batch, sequence, unpadded vocab] at the positions of `token_ids` [batch, sequence].
 
@@ -104,6 +105,7 @@ def forward_model(
                     shared_chosen = pass_routes[(layer.index, route_source)]
                 elif interventions.route_needed_by_later_pass(config, layer.index, pass_index):
                     record_chosen = partial(store_route, (layer.index, pass_index))
+            layer_probe = probe if (probe is not None and Interventions.in_loop(config, layer.index)) else None
             output = forward_layer(
                 config,
                 layer,
@@ -118,6 +120,7 @@ def forward_model(
                 record_kv=record_kv,
                 shared_chosen=shared_chosen,
                 record_chosen=record_chosen,
+                probe=layer_probe,
             )
             if observe is not None:
                 observe(
@@ -171,6 +174,7 @@ def prefill(
     token_ids: Tensor,
     cache: Cache,
     interventions: Interventions | None = None,
+    probe: Probe | None = None,
 ) -> Tensor:
     """Run a prompt, or more of a sequence, through the model a chunk at a time, into the `cache`.
 
@@ -180,5 +184,5 @@ def prefill(
     check_limits(config, cache.length, *token_ids.shape)
     *earlier, last = token_ids.split(config.prefill_chunk_size, dim=1)
     for chunk in earlier:
-        forward_model(config, model, chunk, cache, logits_for_last=0, interventions=interventions)
-    return forward_model(config, model, last, cache, logits_for_last=1, interventions=interventions)
+        forward_model(config, model, chunk, cache, logits_for_last=0, interventions=interventions, probe=probe)
+    return forward_model(config, model, last, cache, logits_for_last=1, interventions=interventions, probe=probe)

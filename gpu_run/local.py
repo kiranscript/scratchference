@@ -25,10 +25,16 @@ RESULTS_DIRECTORY = "gpu-runs"
 # Whole runs have taken 2.1 and 2.6 h, and one whose transcript prompts all run to their limits takes about 3.1 h. With
 # less quota left than this, it could be cut off.
 MINIMUM_GPU_HOURS = 3.5
+STUDY_MINIMUM_GPU_HOURS: dict[str, float] = {"loop": 2.5, "moe": 2.0, "all": 4.0}
 DATASET_MINUTES = 15
 # How long the job may wait for a machine, on top of the time it may run.
 QUEUE_HOURS = 1.0
 FAILED_POLLS_ALLOWED = 10
+
+
+def _validate_study(study: str | None) -> None:
+    if study is not None and study not in STUDY_MINIMUM_GPU_HOURS:
+        raise ValueError(f"study must be None, 'loop', 'moe' or 'all', not {study!r}")
 
 
 class GPURunError(Exception):
@@ -42,6 +48,10 @@ class Options:
     timeout_hours: float = 5.0  # Kaggle stops the job after this long
     poll_seconds: float = 30
     kaggle: tuple[str, ...] = ("kaggle",)
+    study: str | None = None  # None runs the default validation suite; "loop", "moe", or "all" runs Spec #25 studies
+
+    def __post_init__(self) -> None:
+        _validate_study(self.study)
 
 
 class Kaggle:
@@ -72,11 +82,13 @@ def start_gpu_run(options: Options, log=print) -> Path:
 
     Raises `GPURunError` if the run can't start, or if one of its stages failed.
     """
+    _validate_study(options.study)
     kaggle = Kaggle(options.kaggle)
     user = username(kaggle)
     timeout_hours = options.timeout_hours
     if options.device == "cuda":
-        timeout_hours = min(timeout_hours, gpu_hours_left(kaggle))
+        minimum_hours = STUDY_MINIMUM_GPU_HOURS[options.study] if options.study is not None else MINIMUM_GPU_HOURS
+        timeout_hours = min(timeout_hours, gpu_hours_left(kaggle, minimum_hours))
         log(f"the job may use up to {timeout_hours:.2f} h of GPU quota")
 
     settings = run_settings(options)
@@ -97,7 +109,7 @@ def username(kaggle: Kaggle) -> str:
     return found[1]
 
 
-def gpu_hours_left(kaggle: Kaggle) -> float:
+def gpu_hours_left(kaggle: Kaggle, minimum_hours: float = MINIMUM_GPU_HOURS) -> float:
     output = kaggle("quota", "--format", "json")
     try:
         quotas = json.loads(output[output.index("[") : output.rindex("]") + 1])
@@ -105,9 +117,9 @@ def gpu_hours_left(kaggle: Kaggle) -> float:
         hours = float(gpu["remaining"].removesuffix("h"))
     except (ValueError, KeyError) as error:
         raise GPURunError(f"couldn't read the GPU quota from `kaggle quota`:\n{output.strip()}") from error
-    if hours < MINIMUM_GPU_HOURS:
+    if hours < minimum_hours:
         raise GPURunError(
-            f"not enough GPU quota: {hours:.2f} h is left and a run needs {MINIMUM_GPU_HOURS} h. It refreshes at "
+            f"not enough GPU quota: {hours:.2f} h is left and a run needs {minimum_hours} h. It refreshes at "
             f"{gpu.get('refreshAt')}."
         )
     return hours
@@ -115,18 +127,22 @@ def gpu_hours_left(kaggle: Kaggle) -> float:
 
 def run_settings(options: Options) -> dict:
     """What identifies a run: when it started and which code it is of."""
+    _validate_study(options.study)
 
     def git(*args: str) -> str:
         process = subprocess.run(["git", "-C", str(options.root), *args], capture_output=True, text=True, check=True)
         return process.stdout.strip()
 
     now = datetime.now(UTC)
-    return {
+    settings = {
         "run_id": f"{now:%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
         "commit": git("rev-parse", "HEAD"),
         "uncommitted_changes": bool(git("status", "--porcelain")),
         "device": options.device,
     }
+    if options.study is not None:
+        settings["study"] = options.study
+    return settings
 
 
 def upload(kaggle: Kaggle, options: Options, folder: Path, dataset: str, run_id: str, log) -> None:
