@@ -27,7 +27,9 @@ def summary(report: dict) -> str:
         else:
             above = len(parity["above_thresholds"])
             lines.append(f"not gated: no accepted thresholds apply ({above} measurements above the proposed ones)")
-    return "\n".join(lines + full_model_summary(report) + decode_summary(report) + study_summary(report))
+    return "\n".join(
+        lines + full_model_summary(report) + decode_summary(report) + headline_summary(report) + study_summary(report)
+    )
 
 
 def full_model_summary(report: dict) -> list[str]:
@@ -99,13 +101,47 @@ def decode_summary(report: dict) -> list[str]:
     return lines
 
 
+def headline_summary(report: dict) -> list[str]:
+    """What `--study headline` measured: scratchference vs llama.cpp NVFP4/IQ4_NL on identical token ids."""
+    hl = report.get("headline")
+    if not isinstance(hl, dict):
+        return []
+    s = hl.get("summary", {})
+    verdict = "PENDING" if hl.get("sample_pending") else ("GOAL MET" if s.get("goal_met") else "NOT MET")
+    lines = ["", f"headline ({verdict}, headline.html beside the report):"]
+    for key in ("scratchference_fp16", "llamacpp_nvfp4", "llamacpp_iq4_nl"):
+        eng = hl.get("engines", {}).get(key)
+        if not eng:
+            continue
+        tps = eng.get("decode_tokens_per_second")
+        tps_str = f"{tps:.2f} tok/s" if tps is not None else "—"
+        bench = eng.get("bench") or {}
+        bench_str = (
+            f" (bench pp128 {bench['pp']['tokens_per_second']:.1f}, tg32 {bench['tg']['tokens_per_second']:.2f})"
+            if bench.get("pp") and bench.get("tg")
+            else ""
+        )
+        lines.append(f"  {eng.get('label', key)}: pooled decode {tps_str}{bench_str}")
+    best = s.get("best_single_prompt")
+    if best:
+        lines.append(
+            f"  best single prompt: {best['prompt_tokens']} tokens -> "
+            f"scratchference {best['scratchference_decode_tps']:.2f} tok/s"
+        )
+    if s.get("code_size_lines") is not None:
+        lines.append(f"  code size: {s['code_size_lines']} lines (src/scratchference/*.py)")
+    return lines
+
+
 def study_summary(report: dict) -> list[str]:
     """What a study measured, or its name if it stopped before completing."""
     if "study" not in report:
         return []
     study = report["study"]
     if isinstance(study, str):
-        return [] if study == "decode" and "decode" in report else ["", f"study: {study}"]
+        if (study == "decode" and "decode" in report) or (study == "headline" and "headline" in report):
+            return []
+        return ["", f"study: {study}"]
     if study.get("name") == "selfdraft":
         lines = ["", "study: selfdraft (summary.md and self_draft.html beside the report)"]
         rec = study.get("recommendation", {})
@@ -155,9 +191,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--study",
-        choices=["loop", "moe", "all", "selfdraft", "decode"],
+        choices=["loop", "moe", "all", "selfdraft", "decode", "headline"],
         default=None,
-        help="run a study or benchmark (loop, moe, all, selfdraft, or decode) instead of the default validation job",
+        help="run a study or benchmark (loop, moe, all, selfdraft, decode, or headline) instead of the default job",
     )
     return parser.parse_args(argv)
 

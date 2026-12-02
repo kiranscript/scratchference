@@ -25,7 +25,14 @@ RESULTS_DIRECTORY = "gpu-runs"
 # Whole runs have taken 2.1 and 2.6 h, and one whose transcript prompts all run to their limits takes about 3.1 h. With
 # less quota left than this, it could be cut off.
 MINIMUM_GPU_HOURS = 3.5
-STUDY_MINIMUM_GPU_HOURS: dict[str, float] = {"loop": 2.5, "moe": 2.0, "all": 4.0, "selfdraft": 1.0, "decode": 0.5}
+STUDY_MINIMUM_GPU_HOURS: dict[str, float] = {
+    "loop": 2.5,
+    "moe": 2.0,
+    "all": 4.0,
+    "selfdraft": 1.0,
+    "decode": 0.5,
+    "headline": 0.5,
+}
 DATASET_MINUTES = 15
 # How long the job may wait for a machine, on top of the time it may run.
 QUEUE_HOURS = 1.0
@@ -34,7 +41,9 @@ FAILED_POLLS_ALLOWED = 10
 
 def _validate_study(study: str | None) -> None:
     if study is not None and study not in STUDY_MINIMUM_GPU_HOURS:
-        raise ValueError(f"study must be None, 'loop', 'moe', 'all', 'selfdraft' or 'decode', not {study!r}")
+        raise ValueError(
+            f"study must be None, 'loop', 'moe', 'all', 'selfdraft', 'decode' or 'headline', not {study!r}"
+        )
 
 
 class GPURunError(Exception):
@@ -48,7 +57,7 @@ class Options:
     timeout_hours: float = 5.0  # Kaggle stops the job after this long
     poll_seconds: float = 30
     kaggle: tuple[str, ...] = ("kaggle",)
-    study: str | None = None  # None runs default validation; "loop"/"moe"/"all" (Spec #25), "selfdraft" (#40), or "decode" (#34)
+    study: str | None = None  # None: default validation; "loop"/"moe"/"all" (#25), "selfdraft" (#40), "decode" (#34), or "headline" (#39)
 
     def __post_init__(self) -> None:
         _validate_study(self.study)
@@ -99,7 +108,25 @@ def start_gpu_run(options: Options, log=print) -> Path:
         reference = push(kaggle, Path(temporary) / "kernel", user, settings, timeout_hours)
     log(f"pushed https://www.kaggle.com/code/{user}/{KERNEL} as {reference}")
     status = wait(kaggle, reference, timeout_hours + QUEUE_HOURS, options.poll_seconds, log)
-    return fetch(kaggle, reference, results, run_id, status)
+    report_path = fetch(kaggle, reference, results, run_id, status)
+    if options.study == "headline" and options.device == "cuda":
+        _publish_headline_docs(options.root, report_path, results)
+    return report_path
+
+
+def _publish_headline_docs(root: Path, report_path: Path, results_dir: Path) -> None:
+    """Copy a completed GPU headline JSON and HTML report under `docs/headline/` for committing."""
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if not isinstance(report.get("headline"), dict):
+        return
+    from gpu_run.headline import render_headline_html
+
+    docs_dir = root / "docs" / "headline"
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    (docs_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    fetched_html = results_dir / "headline.html"
+    html_text = fetched_html.read_text(encoding="utf-8") if fetched_html.exists() else render_headline_html(report)
+    (docs_dir / "index.html").write_text(html_text, encoding="utf-8")
 
 
 def username(kaggle: Kaggle) -> str:

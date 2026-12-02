@@ -1,0 +1,406 @@
+{
+  "run_id": "SAMPLE-PENDING-GPU-RUN",
+  "commit": "ff3dfa4",
+  "device": "cuda",
+  "study": "headline",
+  "status": "pending",
+  "environment": {
+    "python": "3.12.3",
+    "torch": "2.14.1+cu126",
+    "cuda": "12.6",
+    "triton": "3.8.0",
+    "gpus": [
+      "Tesla T4 (sample)",
+      "Tesla T4 (sample)"
+    ]
+  },
+  "checkpoint": {
+    "repo": "thinkingmachines/Inkling-2-Mini",
+    "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+    "file": "model-00001-of-00001.safetensors"
+  },
+  "headline": {
+    "name": "headline",
+    "sample_pending": true,
+    "same_session": true,
+    "llama_cpp": {
+      "release": "b12887",
+      "commit": "e89795b",
+      "commit_full": "e89795bf78b5642f851d208c18e80de01eabbc3a",
+      "gguf_repo": "ggml-org/Inkling-2-Mini-GGUF",
+      "gguf_revision": "0bdc580",
+      "gguf_revision_full": "0bdc580634ceac4c4d921f452777bf44228de9af",
+      "flags": "-ngl 99 -sm layer -ts 1,3",
+      "bench_flags": "-p 128 -n 32 -ngl 99 -sm layer -ts 1/3"
+    },
+    "prompts": {
+      "64": {
+        "tokens": 64,
+        "no_extra_bos": true
+      },
+      "2048": {
+        "tokens": 2048,
+        "no_extra_bos": true
+      }
+    },
+    "engines": {
+      "scratchference_fp16": {
+        "label": "scratchference (FP16)",
+        "prompts": [
+          {
+            "prompt_tokens": 64,
+            "new_tokens": 128,
+            "prefill_seconds": 0.25,
+            "decode_seconds": 5.08,
+            "prefill_tokens_per_second": 256.0,
+            "decode_tokens_per_second": 25.0,
+            "gpu_memory": [
+              {
+                "gpu": 0,
+                "vram_mib": 9100,
+                "vram_gib": 8.887,
+                "allocated_peak_gib": 8.6,
+                "reserved_peak_gib": 9.0
+              },
+              {
+                "gpu": 1,
+                "vram_mib": 9800,
+                "vram_gib": 9.57,
+                "allocated_peak_gib": 9.2,
+                "reserved_peak_gib": 9.7
+              }
+            ],
+            "token_ids": [
+              200001,
+              200008,
+              371,
+              150409
+            ]
+          },
+          {
+            "prompt_tokens": 2048,
+            "new_tokens": 128,
+            "prefill_seconds": 4.2,
+            "decode_seconds": 5.52,
+            "prefill_tokens_per_second": 487.6,
+            "decode_tokens_per_second": 23.0,
+            "gpu_memory": [
+              {
+                "gpu": 0,
+                "vram_mib": 9400,
+                "vram_gib": 9.18,
+                "allocated_peak_gib": 8.9,
+                "reserved_peak_gib": 9.5
+              },
+              {
+                "gpu": 1,
+                "vram_mib": 10200,
+                "vram_gib": 9.961,
+                "allocated_peak_gib": 9.6,
+                "reserved_peak_gib": 10.2
+              }
+            ],
+            "token_ids": [
+              200001,
+              200008,
+              371,
+              150409
+            ]
+          }
+        ],
+        "prefill_tokens_per_second": 474.6067415730337,
+        "decode_tokens_per_second": 23.962264150943398,
+        "peak_gpu_memory": [
+          {
+            "gpu": 0,
+            "vram_mib": 9400,
+            "vram_gib": 9.18,
+            "allocated_peak_gib": 8.9,
+            "reserved_peak_gib": 9.5
+          },
+          {
+            "gpu": 1,
+            "vram_mib": 10200,
+            "vram_gib": 9.961,
+            "allocated_peak_gib": 9.6,
+            "reserved_peak_gib": 10.2
+          }
+        ]
+      },
+      "llamacpp_nvfp4": {
+        "label": "llama.cpp (NVFP4)",
+        "gguf": "Inkling-2-Mini-NVFP4.gguf",
+        "prompts": [
+          {
+            "prompt_tokens": 64,
+            "new_tokens": 128,
+            "prefill_seconds": 0.36,
+            "decode_seconds": 5.62,
+            "prefill_tokens_per_second": 177.8,
+            "decode_tokens_per_second": 22.6,
+            "gpu_memory": [
+              {
+                "gpu": 0,
+                "vram_mib": 8217,
+                "vram_gib": 8.024
+              },
+              {
+                "gpu": 1,
+                "vram_mib": 10065,
+                "vram_gib": 9.829
+              }
+            ],
+            "token_ids": [
+              200001,
+              200008,
+              371,
+              150409
+            ]
+          },
+          {
+            "prompt_tokens": 2048,
+            "new_tokens": 128,
+            "prefill_seconds": 11.5,
+            "decode_seconds": 5.88,
+            "prefill_tokens_per_second": 178.1,
+            "decode_tokens_per_second": 21.6,
+            "gpu_memory": [
+              {
+                "gpu": 0,
+                "vram_mib": 8300,
+                "vram_gib": 8.105
+              },
+              {
+                "gpu": 1,
+                "vram_mib": 10300,
+                "vram_gib": 10.059
+              }
+            ],
+            "token_ids": [
+              200001,
+              200008,
+              371,
+              99999
+            ]
+          }
+        ],
+        "bench": {
+          "pp": {
+            "n_tokens": 128,
+            "tokens_per_second": 177.2,
+            "stddev_ts": 0.4,
+            "samples_ts": [
+              177.2
+            ]
+          },
+          "tg": {
+            "n_tokens": 32,
+            "tokens_per_second": 22.6,
+            "stddev_ts": 0.1,
+            "samples_ts": [
+              22.6
+            ]
+          },
+          "gpu_memory": [
+            {
+              "gpu": 0,
+              "vram_mib": 8217,
+              "vram_gib": 8.024
+            },
+            {
+              "gpu": 1,
+              "vram_mib": 10065,
+              "vram_gib": 9.829
+            }
+          ]
+        },
+        "prefill_tokens_per_second": 178.07757166947724,
+        "decode_tokens_per_second": 22.08695652173913,
+        "peak_gpu_memory": [
+          {
+            "gpu": 0,
+            "vram_mib": 8300,
+            "vram_gib": 8.105
+          },
+          {
+            "gpu": 1,
+            "vram_mib": 10300,
+            "vram_gib": 10.059
+          }
+        ]
+      },
+      "llamacpp_iq4_nl": {
+        "label": "llama.cpp (IQ4_NL)",
+        "gguf": "Inkling-2-Mini-IQ4_NL.gguf",
+        "prompts": [
+          {
+            "prompt_tokens": 64,
+            "new_tokens": 128,
+            "prefill_seconds": 0.24,
+            "decode_seconds": 5.55,
+            "prefill_tokens_per_second": 266.7,
+            "decode_tokens_per_second": 22.9,
+            "gpu_memory": [
+              {
+                "gpu": 0,
+                "vram_mib": 8217,
+                "vram_gib": 8.024
+              },
+              {
+                "gpu": 1,
+                "vram_mib": 10065,
+                "vram_gib": 9.829
+              }
+            ],
+            "token_ids": [
+              200001,
+              200008,
+              371,
+              150409
+            ]
+          },
+          {
+            "prompt_tokens": 2048,
+            "new_tokens": 128,
+            "prefill_seconds": 7.6,
+            "decode_seconds": 5.77,
+            "prefill_tokens_per_second": 269.5,
+            "decode_tokens_per_second": 22.0,
+            "gpu_memory": [
+              {
+                "gpu": 0,
+                "vram_mib": 8300,
+                "vram_gib": 8.105
+              },
+              {
+                "gpu": 1,
+                "vram_mib": 10300,
+                "vram_gib": 10.059
+              }
+            ],
+            "token_ids": [
+              200001,
+              200008,
+              371,
+              150409
+            ]
+          }
+        ],
+        "bench": {
+          "pp": {
+            "n_tokens": 128,
+            "tokens_per_second": 273.5,
+            "stddev_ts": 0.6,
+            "samples_ts": [
+              273.5
+            ]
+          },
+          "tg": {
+            "n_tokens": 32,
+            "tokens_per_second": 22.9,
+            "stddev_ts": 0.1,
+            "samples_ts": [
+              22.9
+            ]
+          },
+          "gpu_memory": [
+            {
+              "gpu": 0,
+              "vram_mib": 8217,
+              "vram_gib": 8.024
+            },
+            {
+              "gpu": 1,
+              "vram_mib": 10065,
+              "vram_gib": 9.829
+            }
+          ]
+        },
+        "prefill_tokens_per_second": 269.38775510204084,
+        "decode_tokens_per_second": 22.43816254416961,
+        "peak_gpu_memory": [
+          {
+            "gpu": 0,
+            "vram_mib": 8300,
+            "vram_gib": 8.105
+          },
+          {
+            "gpu": 1,
+            "vram_mib": 10300,
+            "vram_gib": 10.059
+          }
+        ]
+      }
+    },
+    "token_agreement_vs_scratchference": {
+      "llamacpp_nvfp4": {
+        "64": {
+          "compared_tokens": 4,
+          "exact_prefix_tokens": 4,
+          "first_diff_index": null,
+          "match_rate": 1.0
+        },
+        "2048": {
+          "compared_tokens": 4,
+          "exact_prefix_tokens": 3,
+          "first_diff_index": 3,
+          "match_rate": 0.75
+        }
+      },
+      "llamacpp_iq4_nl": {
+        "64": {
+          "compared_tokens": 4,
+          "exact_prefix_tokens": 4,
+          "first_diff_index": null,
+          "match_rate": 1.0
+        },
+        "2048": {
+          "compared_tokens": 4,
+          "exact_prefix_tokens": 4,
+          "first_diff_index": null,
+          "match_rate": 1.0
+        }
+      }
+    },
+    "code_size": {
+      "total_lines": 2211,
+      "files": {
+        "__init__.py": 0,
+        "cache.py": 166,
+        "chat.py": 58,
+        "config.py": 54,
+        "cuda_graph.py": 305,
+        "expert_kernel.py": 290,
+        "experts.py": 100,
+        "generation.py": 199,
+        "interventions.py": 165,
+        "layer.py": 485,
+        "loading.py": 130,
+        "model.py": 193,
+        "precision.py": 66
+      }
+    },
+    "summary": {
+      "scratchference_decode_tps": 23.962264150943398,
+      "llamacpp_nvfp4_decode_tps": 22.08695652173913,
+      "llamacpp_iq4_nl_decode_tps": 22.43816254416961,
+      "llamacpp_nvfp4_bench_tg_tps": 22.6,
+      "llamacpp_iq4_nl_bench_tg_tps": 22.9,
+      "ratio_vs_nvfp4_prompt": 1.0849056603773586,
+      "ratio_vs_nvfp4_bench": 1.0602771748205042,
+      "goal_met_vs_nvfp4_prompt": true,
+      "goal_met_vs_nvfp4_bench": true,
+      "goal_met": true,
+      "floor_10_tps_met": true,
+      "best_single_prompt": {
+        "prompt_tokens": 64,
+        "scratchference_decode_tps": 25.0,
+        "llamacpp_nvfp4_decode_tps": 22.6,
+        "llamacpp_iq4_nl_decode_tps": 22.9,
+        "ratio_vs_nvfp4_prompt": 1.1061946902654867,
+        "beat_nvfp4_on_prompt": true
+      },
+      "code_size_lines": 2211
+    }
+  }
+}
