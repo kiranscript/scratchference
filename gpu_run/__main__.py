@@ -43,6 +43,12 @@ def full_model_summary(report: dict) -> list[str]:
                     f"perplexity, {passage}: {measured['perplexity']:.5g} over {measured['predicted_tokens']} "
                     f"predictions from position {measured['from_position']}"
                 )
+                diff = measured.get("unembedding_fp32_diff")
+                if diff is not None:
+                    lines.append(
+                        f"  unembed vs FP32 ({passage}): max_abs {diff['max_abs_difference']:.4g}, "
+                        f"mean_abs {diff['mean_abs_difference']:.4g}, top1 {diff['top1_agreement']:.3f}"
+                    )
         if "gated" in perplexity:
             lines.append("within the accepted thresholds" if perplexity["gated"] else "not gated")
             lines += [f"above a proposed threshold: {above}" for above in perplexity["above_thresholds"]]

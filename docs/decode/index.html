@@ -103,6 +103,24 @@
   </div>
 
   <div class="card">
+    <h2>After ticket #38 — FP16 unembedding (RTX 3050 A Laptop GPU, FP16 compute)</h2>
+    <div class="row"><span>Unembedding before (#34)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:88%;background:var(--c1)"></div>39.62 ms wall</div>
+      <div class="bar-line"><div class="bar" style="width:84.3%;background:var(--c2)"></div>37.96 ms GPU busy</div>
+    </div></div>
+    <div class="row"><span>Unembedding after (#38)</span><div class="bars">
+      <div class="bar-line"><div class="bar" style="width:20.8%;background:var(--c1)"></div>9.37 ms wall (4.23×)</div>
+      <div class="bar-line"><div class="bar" style="width:19.2%;background:var(--c2)"></div>8.65 ms GPU busy (4.39×)</div>
+    </div></div>
+    <table>
+      <tr><th>Unembedding (200,058 × 2,304)</th><th>Wall (ms)</th><th>GPU busy (ms)</th><th>GPU kernels</th><th>Host syncs</th><th>D2H reads</th></tr>
+      <tr><td>Before (#34, chunked BF16→FP32)</td><td>39.62</td><td>37.96</td><td>45</td><td>1</td><td>2</td></tr>
+      <tr><td>After (#38, FP16 copy, single <code>linear</code>)</td><td>9.37</td><td>8.65</td><td>21</td><td>1</td><td>2</td></tr>
+    </table>
+    <p class="note">Source JSON: <code>docs/decode/2026-12-02-local-rtx3050-ticket-38.json</code>. 2×T4 short-passage logit diff vs FP32 projection (<code>unembedding_fp32_diff</code>) and 2×T4 speed: <span class="badge">Pending</span> Kaggle run.</p>
+  </div>
+
+  <div class="card">
     <h2>2×T4 baseline — <span class="badge">Pending</span></h2>
     <table>
       <tr><th>Measurement</th><th>Before (ticket #34)</th><th>Target / Reference</th></tr>

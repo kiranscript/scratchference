@@ -223,11 +223,11 @@ def benchmark_unembed(
     vocab_size: int = 200058,
     iters: int = 20,
 ) -> dict:
-    """Time one unembedding call (final norm + chunked BF16->FP32 projection + finite check + softcap)."""
+    """Time one unembedding call (final norm + compute-dtype projection + finite check + softcap)."""
     cfg = dataclasses.replace(Config(), hidden_size=hidden, unpadded_vocab_size=vocab_size)
     model = SimpleNamespace(
         norm=torch.ones(hidden, device=device, dtype=torch.float32),
-        unembedding=(torch.randn(vocab_size, hidden, device=device) * 0.02).to(torch.bfloat16),
+        unembedding=(torch.randn(vocab_size, hidden, device=device) * 0.02).to(compute_dtype),
         layers=[SimpleNamespace(compute_dtype=compute_dtype)],
     )
     x = torch.randn(1, 1, hidden, device=device, dtype=torch.float32)
