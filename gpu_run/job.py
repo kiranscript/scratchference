@@ -7,6 +7,7 @@ ends.
 
 import argparse
 import dataclasses
+import gc
 import importlib.util
 import json
 import math
@@ -34,6 +35,8 @@ TOLERANCES = ROOT / "tests" / "tolerances.py"
 REQUIRED_FREE_GB = 22
 # Studies also cache ~8.3 GB of FP32 baseline log-probs on temporary disk.
 STUDY_REQUIRED_FREE_GB = 32
+# Headline keeps the 19.5 GB checkpoint, llama.cpp binaries (~1 GB), and one 17.6 GB GGUF at a time (~39 GB peak).
+HEADLINE_REQUIRED_FREE_GB = 60
 
 # (physical layer, pass). Local layers 0 and 1 and global layer 5 run before the loop, local layer 18 after it. In the
 # loop, local layers 6 (opens a block), 7 (adds its input) and 13 and global layers 11 and 17 are checked on every pass:
@@ -66,6 +69,7 @@ REHEARSAL = Sizes(short_passage=64, long_passage=96, long_context_from=64, conte
 STUDY_REHEARSAL = Sizes(short_passage=6, long_passage=10, long_context_from=5)
 DECODE_REHEARSAL = Sizes(decode_prompts=(8, 16), decode_new_tokens=4)
 SELFDRAFT_REHEARSAL = Sizes(short_passage=12, long_passage=16, long_context_from=6)
+HEADLINE_REHEARSAL = Sizes(decode_prompts=(8, 16), decode_new_tokens=4)
 
 
 class StageFailed(Exception):
@@ -191,8 +195,10 @@ class Job:
         sizes: Sizes | None = None,
         study: str | None = None,
     ):
-        if study not in (None, "loop", "moe", "all", "selfdraft", "decode"):
-            raise ValueError(f"study must be None, 'loop', 'moe', 'all', 'selfdraft' or 'decode', not {study!r}")
+        if study not in (None, "loop", "moe", "all", "selfdraft", "decode", "headline"):
+            raise ValueError(
+                f"study must be None, 'loop', 'moe', 'all', 'selfdraft', 'decode' or 'headline', not {study!r}"
+            )
         self.scratch = scratch
         self.device = device
         self.on_gpu = device == "cuda"
@@ -206,6 +212,8 @@ class Job:
             self.sizes = Sizes()
         elif self.study == "decode":
             self.sizes = DECODE_REHEARSAL
+        elif self.study == "headline":
+            self.sizes = HEADLINE_REHEARSAL
         elif self.study == "selfdraft":
             self.sizes = SELFDRAFT_REHEARSAL
         elif self.study is not None:
@@ -215,6 +223,10 @@ class Job:
         self.pin = json.loads(CHECKPOINT_PIN.read_text())
         self._study_tokens: dict[str, list[int]] = {}
         self._study_baselines: dict[str, object] = {}
+        self._headline_prompts: dict[int, list[int]] = {}
+        self._headline_engines: dict[str, dict] = {}
+        self._llamacpp_runner = None
+        self._gguf_resolver = None
 
     def gpu_memory_gib(self, measure: Callable[[int], int]) -> list[float] | None:
         """What `measure` gives for each GPU, in GiB. None without GPUs."""
@@ -233,6 +245,14 @@ class Job:
                 ("preflights", self.preflights),
                 ("download", self.download),
                 ("decode", self.decode),
+            ]
+        if self.study == "headline":
+            return [
+                ("preflights", self.preflights),
+                ("download", self.download),
+                ("scratchference decode", self.headline_scratchference),
+                ("llama.cpp headline", self.headline_llamacpp),
+                ("headline report", self.headline_report),
             ]
         if self.study == "selfdraft":
             return [
@@ -305,7 +325,12 @@ class Job:
             environment["gpus"] = [torch.cuda.get_device_name(i) for i in range(count)]
         free_gb = shutil.disk_usage(self.checkpoint_directory.parent).free / 1e9
         environment["free_disk_gb_after_install"] = round(free_gb, 1)
-        required_gb = STUDY_REQUIRED_FREE_GB if self.study in ("loop", "moe", "all") else REQUIRED_FREE_GB
+        if self.study == "headline":
+            required_gb = HEADLINE_REQUIRED_FREE_GB
+        elif self.study in ("loop", "moe", "all"):
+            required_gb = STUDY_REQUIRED_FREE_GB
+        else:
+            required_gb = REQUIRED_FREE_GB
         if free_gb < required_gb:
             raise StageFailed(f"{free_gb:.1f} GB of disk is free after installing, and {required_gb} GB is needed")
         for device in dict.fromkeys([self.placement.first_device, self.placement.second_device]):
@@ -632,6 +657,109 @@ class Job:
         summary_path.write_text(render_self_draft_markdown(report), encoding="utf-8")
         html_path.write_text(render_self_draft_html(report), encoding="utf-8")
         print(f"wrote {summary_path.name} and {html_path.name}", flush=True)
+
+    def _ensure_headline_prompts(self) -> dict[int, list[int]]:
+        if not self._headline_prompts:
+            from gpu_run.headline import build_prompt_ids
+
+            passage_text = LONG_PASSAGE.read_text(encoding="utf-8")
+            self._headline_prompts = build_prompt_ids(self.chat, passage_text, self.sizes.decode_prompts)
+        return self._headline_prompts
+
+    def headline_scratchference(self, report: dict) -> None:
+        from gpu_run.headline import measure_scratchference_headline, run_scratchference_subprocess
+
+        prompts = self._ensure_headline_prompts()
+        if self.on_gpu and "engine" not in self.__dict__:
+            sf_result = run_scratchference_subprocess(
+                self.checkpoint_directory / self.pin["file"],
+                self.checkpoint_directory,
+                prompts,
+                self.sizes.decode_new_tokens,
+                self.scratch / "headline_sf",
+                on_gpu=True,
+            )
+        else:
+            config, model = self.engine
+            sf_result = measure_scratchference_headline(config, model, prompts, self.sizes.decode_new_tokens)
+            # Release PyTorch model weights before llama.cpp loads onto the same GPUs.
+            self.__dict__.pop("engine", None)
+            del model
+            gc.collect()
+            if self.on_gpu:
+                torch.cuda.empty_cache()
+
+        self._headline_engines["scratchference_fp16"] = sf_result
+        report.setdefault("headline", {}).setdefault("engines", {})["scratchference_fp16"] = sf_result
+        self.record_speeds(
+            report,
+            decode=sf_result.get("decode_tokens_per_second"),
+            decode_prefill=sf_result.get("prefill_tokens_per_second"),
+        )
+        print(f"scratchference decode: {sf_result.get('decode_tokens_per_second', 0):.2f} tok/s", flush=True)
+
+    def headline_llamacpp(self, report: dict) -> None:
+        from gpu_run.headline import (
+            SubprocessLlamacppRunner,
+            download_gguf,
+            ensure_llamacpp_binaries,
+            run_llamacpp_headline,
+        )
+
+        prompts = self._ensure_headline_prompts()
+        runner = self._llamacpp_runner
+        if runner is None:
+            bench_bin, server_bin, env = ensure_llamacpp_binaries(self.scratch / "llamacpp", on_gpu=self.on_gpu)
+            runner = SubprocessLlamacppRunner(bench_bin, server_bin, env, self.results.parent / "llamacpp-logs")
+
+        gguf_resolver = self._gguf_resolver
+        cleanup_gguf = False
+        if gguf_resolver is None:
+            gguf_resolver = lambda fname: download_gguf(self.scratch / "ggufs", fname)
+            cleanup_gguf = True
+
+        def record_partial(partial: dict[str, dict]) -> None:
+            self._headline_engines.update(partial)
+            report.setdefault("headline", {}).setdefault("engines", {}).update(partial)
+            write_report(report, self.results)
+
+        lcpp_results = run_llamacpp_headline(
+            prompts,
+            max_new_tokens=self.sizes.decode_new_tokens,
+            on_gpu=self.on_gpu,
+            bench_prompt_len=128 if self.on_gpu else 16,
+            bench_gen_len=32 if self.on_gpu else 4,
+            bench_reps=3 if self.on_gpu else 1,
+            runner=runner,
+            gguf_resolver=gguf_resolver,
+            cleanup_gguf=cleanup_gguf,
+            record=record_partial,
+        )
+        self._headline_engines.update(lcpp_results)
+        for key, eng in lcpp_results.items():
+            tps = eng.get("decode_tokens_per_second")
+            tg = (eng.get("bench") or {}).get("tg", {}).get("tokens_per_second")
+            print(f"{key}: prompt decode {tps or 0:.2f} tok/s, bench tg32 {tg or 0:.2f} tok/s", flush=True)
+
+    def headline_report(self, report: dict) -> None:
+        from gpu_run.headline import build_headline_data, measure_code_size, render_headline_html
+
+        prompts = self._ensure_headline_prompts()
+        if "scratchference_fp16" not in self._headline_engines:
+            raise StageFailed("scratchference decode stage must complete before headline report")
+        headline = build_headline_data(
+            engines=self._headline_engines,
+            prompt_ids_by_length=prompts,
+            code_size=measure_code_size(ROOT / "src" / "scratchference"),
+            sample_pending=False,
+        )
+        report["headline"] = headline
+        write_report(report, self.results)
+        html_path = self.results.parent / "headline.html"
+        json_path = self.results.parent / "headline.json"
+        html_path.write_text(render_headline_html(report), encoding="utf-8")
+        json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"wrote {html_path.name} and {json_path.name}", flush=True)
 
 
 def _md_table(headers: list[str], rows: list[list[str]]) -> list[str]:
@@ -1019,7 +1147,11 @@ def main() -> None:
     parser.add_argument("--results", type=Path, required=True, help="the report, a JSON file")
     parser.add_argument("--scratch", type=Path, required=True, help="a directory on temporary disk")
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
-    parser.add_argument("--study", choices=["loop", "moe", "all", "selfdraft", "decode"], default=None)
+    parser.add_argument(
+        "--study",
+        choices=["loop", "moe", "all", "selfdraft", "decode", "headline"],
+        default=None,
+    )
     arguments = parser.parse_args()
     job = Job(arguments.scratch, arguments.device, arguments.results, study=arguments.study)
     if not run_stages(job.stages(), arguments.results):
