@@ -123,7 +123,7 @@ def cache_footprint(config: Config, placement: Placement, sconv_taps: int = 4) -
     sconv_bytes = config.max_batch_size * max(sconv_taps - 1, 0) * sconv_channels * dtype_bytes
 
     def entry_bytes(layer_index: int) -> int:
-        seq_cap = config.max_context_length if layer_index in global_set else (config.sliding_window_size - 1)
+        seq_cap = config.max_context_length if layer_index in global_set else config.sliding_window_size
         kv = 2 * config.max_batch_size * config.num_key_value_heads * seq_cap * config.head_dim * dtype_bytes
         return kv + sconv_bytes
 

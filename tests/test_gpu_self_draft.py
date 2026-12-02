@@ -144,13 +144,13 @@ def test_model_byte_profile_cache_footprint_and_speedup_with_quantized_experts(c
     assert by_p["1"]["total_bytes_ratio_vs_3pass"] > by_p["1"]["layer_bytes_ratio_vs_3pass"]
 
     # Real Inkling 2 Mini cache footprint at 32k context in FP16 split at layer 13:
-    # 3-pass has 48 apps (24 + 24 at split 13; 4 global apps on GPU 0 and 4 global apps on GPU 1).
+    # 3-pass has 48 apps (27 on GPU 0, 21 on GPU 1; 4 global apps on each GPU; local layers keep `sliding_window_size` slots).
     real_cfg = Config()
     real_placement = Placement("cuda:0", "cuda:1", split=13, compute_dtype=torch.float16)
     footprint = cache_footprint(real_cfg, real_placement, sconv_taps=4)
     assert footprint["baseline_3pass"]["entries"] == 48
-    assert footprint["baseline_3pass"]["gpu0_bytes"] / 2**30 == pytest.approx(0.60, abs=0.02)
-    assert footprint["baseline_3pass"]["gpu1_bytes"] / 2**30 == pytest.approx(0.57, abs=0.02)
+    assert footprint["baseline_3pass"]["gpu0_bytes"] == 634_542_592
+    assert footprint["baseline_3pass"]["gpu1_bytes"] == 609_109_504
     assert footprint["draft_1pass"]["separate"]["extra_entries"] == 24
     assert footprint["draft_1pass"]["shared_prelude_coda"]["extra_entries"] == 12
     assert footprint["draft_2pass"]["separate"]["extra_entries"] == 36

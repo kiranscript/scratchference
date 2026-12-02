@@ -271,3 +271,86 @@ def test_kernel_selection_falls_back_on_cpu_and_plain_weights(monkeypatch):
     monkeypatch.setattr(expert_kernel, "USE_KERNEL", True)
     with pytest.raises(RuntimeError):
         expert_kernel.should_use_kernel(nvfp4, x_cpu)
+
+
+def test_triton_availability_probes_libdevice_once(monkeypatch):
+    import importlib.util
+    import types
+
+    calls = []
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name: (calls.append(name), object())[1] if name == "triton" else None,
+    )
+    fake_triton = types.ModuleType("triton")
+    fake_lang = types.ModuleType("triton.language")
+    fake_extra = types.ModuleType("triton.language.extra")
+    fake_triton.language = fake_lang
+    fake_lang.extra = fake_extra
+    monkeypatch.setitem(sys.modules, "triton", fake_triton)
+    monkeypatch.setitem(sys.modules, "triton.language", fake_lang)
+    monkeypatch.setitem(sys.modules, "triton.language.extra", fake_extra)
+    sys.modules.pop("triton.language.extra.libdevice", None)
+
+    if hasattr(expert_kernel._triton_available, "cache_clear"):
+        expert_kernel._triton_available.cache_clear()
+    try:
+        assert not expert_kernel._triton_available()
+        assert not expert_kernel._triton_available()
+        assert calls == ["triton"]
+    finally:
+        if hasattr(expert_kernel._triton_available, "cache_clear"):
+            expert_kernel._triton_available.cache_clear()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_moe_falls_back_to_pytorch_on_kernel_failure_and_remembers_it(monkeypatch):
+    import dataclasses
+    from types import SimpleNamespace
+
+    from scratchference.config import Config
+
+    cfg = dataclasses.replace(Config(), hidden_size=64, num_experts_per_tok=4)
+    experts = _make_nvfp4_experts(16, 64, 32, torch.float16, seed=41)
+    gen = torch.Generator(device="cuda").manual_seed(42)
+    layer = SimpleNamespace(
+        index=0,
+        compute_dtype=torch.float16,
+        experts=experts,
+        weights={
+            "mlp.gate.weight": (torch.randn(16, 64, device="cuda", generator=gen) * 0.02).to(torch.float32),
+            "mlp.gate.bias": torch.zeros(16, device="cuda", dtype=torch.float32),
+        },
+    )
+    x = torch.randn(1, 1, 64, device="cuda", dtype=torch.float32, generator=gen).to(torch.float16).float()
+
+    with monkeypatch.context() as m:
+        m.setattr(expert_kernel, "USE_KERNEL", False)
+        expected = layer_mod.moe(cfg, layer, x)
+
+    load_calls = []
+
+    def broken_loader():
+        load_calls.append(1)
+        raise RuntimeError("simulated Triton compile/libdevice failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(expert_kernel, "USE_KERNEL", None)
+        m.setattr(expert_kernel, "_kernel_failed", False, raising=False)
+        m.setattr(expert_kernel, "_load_kernels", broken_loader)
+        first = layer_mod.moe(cfg, layer, x)
+        second = layer_mod.moe(cfg, layer, x)
+
+    assert torch.equal(first, expected)
+    assert torch.equal(second, expected)
+    assert len(load_calls) == 1
+
+    # Explicit USE_KERNEL=True still surfaces loader/compile errors instead of silently falling back.
+    with monkeypatch.context() as m:
+        m.setattr(expert_kernel, "USE_KERNEL", True)
+        m.setattr(expert_kernel, "_load_kernels", broken_loader)
+        with pytest.raises(RuntimeError, match="simulated Triton"):
+            layer_mod.moe(cfg, layer, x)
+
+

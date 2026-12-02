@@ -68,6 +68,8 @@ def forward_model(
     """
     if interventions is not None:
         interventions.validate_for(config)
+    if cache is not None and (flush := getattr(cache, "_flush_graph", None)) is not None:
+        flush()
     eps = config.rms_norm_eps
     past = 0 if cache is None else cache.length
     positions = torch.arange(past, past + token_ids.shape[1], device=token_ids.device)

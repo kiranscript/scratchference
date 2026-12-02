@@ -26,11 +26,11 @@ Exact KV + short-conv cache footprint at `max_context_length=32768` (`Placement(
 
 | Model | Cache option | Extra entries | GPU 0 extra (combined) | GPU 1 extra (combined) | Total extra (combined) |
 |---|---|---|---|---|---|
-| 3-pass verifier | — | 48 base | 605.1 MiB | 580.8 MiB | 1,185.9 MiB |
-| 1-pass draft | `separate` | +24 | +300.5 MiB (905.6 MiB) | +292.4 MiB (873.3 MiB) | +592.9 MiB (1,778.8 MiB) |
-| 1-pass draft | `shared_prelude_coda` | +12 | +152.3 MiB (757.3 MiB) | +144.2 MiB (725.0 MiB) | +296.5 MiB (1,482.4 MiB) |
-| 2-pass draft | `separate` | +36 | +452.8 MiB (1,057.8 MiB) | +436.6 MiB (1,017.5 MiB) | +889.4 MiB (2,075.3 MiB) |
-| 2-pass draft | `shared_prelude_coda` | +24 | +304.5 MiB (909.6 MiB) | +288.4 MiB (869.2 MiB) | +592.9 MiB (1,778.8 MiB) |
+| 3-pass verifier | — | 48 base | 605.1 MiB | 580.9 MiB | 1,186.0 MiB |
+| 1-pass draft | `separate` | +24 | +300.6 MiB (905.7 MiB) | +292.5 MiB (873.4 MiB) | +593.0 MiB (1,779.1 MiB) |
+| 1-pass draft | `shared_prelude_coda` | +12 | +152.3 MiB (757.4 MiB) | +144.2 MiB (725.1 MiB) | +296.5 MiB (1,482.5 MiB) |
+| 2-pass draft | `separate` | +36 | +452.8 MiB (1,058.0 MiB) | +436.7 MiB (1,017.6 MiB) | +889.5 MiB (2,075.6 MiB) |
+| 2-pass draft | `shared_prelude_coda` | +24 | +304.6 MiB (909.7 MiB) | +288.4 MiB (869.3 MiB) | +593.0 MiB (1,779.1 MiB) |
 
 ## CPU tiny-config verification (random weights, FP32)
 

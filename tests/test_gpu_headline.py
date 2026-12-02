@@ -773,21 +773,180 @@ def test_run_scratchference_cli_entrypoint_on_tiny_config(checkpoint, monkeypatc
             "--run-scratchference",
             "--checkpoint",
             str(checkpoint),
-            "--tokenizer-dir",
-            str(checkpoint.parent),
             "--prompts-json",
             str(prompts_path),
             "--max-new-tokens",
             "4",
             "--out",
             str(out_path),
-            "--device",
-            "cpu",
         ]
     )
     data = json.loads(out_path.read_text())
     assert [p["prompt_tokens"] for p in data["prompts"]] == [8, 16]
     assert data["decode_tokens_per_second"] > 0
+
+
+def test_headline_module_main_runs_after_all_definitions(checkpoint, tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    prompts_path = tmp_path / "prompts.json"
+    prompts_path.write_text(json.dumps({"8": list(range(8))}))
+    out_path = tmp_path / "out.json"
+    tests_dir = Path(__file__).resolve().parent
+    script = (
+        "import runpy, sys, tiny, scratchference.config\n"
+        "cfg = tiny.engine_config(prefill_chunk_size=5)\n"
+        "scratchference.config.Config = lambda: cfg\n"
+        "sys.argv = [\n"
+        "    'gpu_run.headline', '--run-scratchference',\n"
+        f"    '--checkpoint', {str(checkpoint)!r},\n"
+        f"    '--prompts-json', {str(prompts_path)!r},\n"
+        "    '--max-new-tokens', '3',\n"
+        f"    '--out', {str(out_path)!r},\n"
+        "]\n"
+        "runpy.run_module('gpu_run.headline', run_name='__main__')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "PYTHONPATH": f"{tests_dir}:{tests_dir.parent}:{tests_dir.parent / 'src'}"},
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(out_path.read_text())
+    assert [p["prompt_tokens"] for p in data["prompts"]] == [8]
+    assert data["decode_tokens_per_second"] > 0
+
+
+def test_headline_subprocess_passes_job_placement_and_drops_tokenizer_dir(checkpoint, monkeypatch, tmp_path):
+    import torch
+    from tiny import Chat, engine_config
+
+    from gpu_run import headline as headline_mod
+    from gpu_run import job as job_module
+    from scratchference.loading import Placement, load_model
+
+    cfg = engine_config(prefill_chunk_size=5)
+    single_gpu_placement = Placement("cuda:0", "cuda:0", split=4, compute_dtype=torch.float16)
+    seen_placements = []
+
+    monkeypatch.setattr(headline_mod, "Config", lambda: cfg)
+    monkeypatch.setattr(
+        headline_mod,
+        "load_model",
+        lambda path, config, placement: (seen_placements.append(placement), load_model(checkpoint, cfg))[1],
+    )
+
+    def fake_subprocess_run(cmd, check=False, **kwargs):
+        assert "--tokenizer-dir" not in cmd
+        idx = cmd.index("gpu_run.headline")
+        headline_mod._cli_main(cmd[idx + 1 :])
+
+    monkeypatch.setattr(headline_mod.subprocess, "run", fake_subprocess_run)
+
+    run_dir = tmp_path / "one_gpu_job"
+    run_dir.mkdir()
+    results_path = run_dir / "results.json"
+    job = job_module.Job(run_dir, "cuda", results_path, study="headline")
+    job.chat = Chat()
+    job.sizes = job_module.HEADLINE_REHEARSAL
+    job.placement = single_gpu_placement
+
+    report = {}
+    job.headline_scratchference(report)
+
+    assert seen_placements == [single_gpu_placement]
+    assert report["headline"]["engines"]["scratchference_fp16"]["decode_tokens_per_second"] > 0
+
+    with pytest.raises(SystemExit):
+        headline_mod._cli_main(
+            [
+                "--run-scratchference",
+                "--checkpoint",
+                str(checkpoint),
+                "--tokenizer-dir",
+                str(checkpoint.parent),
+                "--prompts-json",
+                str(tmp_path / "p.json"),
+                "--max-new-tokens",
+                "4",
+                "--out",
+                str(tmp_path / "o.json"),
+            ]
+        )
+
+
+def test_llamacpp_runner_keeps_polling_on_health_503_and_fails_on_500(tmp_path):
+    import sys
+
+    from gpu_run.headline import SubprocessLlamacppRunner
+
+    fake_bin = tmp_path / "bin_503"
+    fake_bin.mkdir()
+    bench = fake_bin / "llama-bench"
+    bench.write_text(f"#!{sys.executable}\nimport sys; sys.exit(0)\n")
+    bench.chmod(0o755)
+    server = fake_bin / "llama-server"
+    server.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "args = sys.argv[1:]\n"
+        "port = int(args[args.index('--port') + 1])\n"
+        "health_calls = [0]\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        health_calls[0] += 1\n"
+        "        if health_calls[0] <= 3:\n"
+        "            self.send_response(503); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+        "            self.wfile.write(b'{\"error\":{\"message\":\"Loading model\"}}')\n"
+        "            return\n"
+        "        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+        "        self.wfile.write(b'{\"status\":\"ok\"}')\n"
+        "    def do_POST(self):\n"
+        "        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))\n"
+        "        n_p = len(body['prompt']); n_g = int(body['n_predict'])\n"
+        "        resp = {\n"
+        "            'tokens_evaluated': n_p, 'tokens_predicted': n_g, 'tokens': list(range(n_g)),\n"
+        "            'timings': {'prompt_n': n_p, 'prompt_ms': 10.0, 'prompt_per_second': n_p / 0.01,\n"
+        "                        'predicted_n': n_g, 'predicted_ms': 20.0, 'predicted_per_second': (n_g - 1) / 0.02 if n_g > 1 else 0.0}\n"
+        "        }\n"
+        "        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+        "        self.wfile.write(json.dumps(resp).encode())\n"
+        "HTTPServer(('127.0.0.1', port), H).serve_forever()\n"
+    )
+    server.chmod(0o755)
+
+    runner = SubprocessLlamacppRunner(bench, server, {}, tmp_path / "logs")
+    entries = runner.run_completions(tmp_path / "m.gguf", {8: [1] * 8}, max_new_tokens=4, ctx_size=256, on_gpu=False)
+    assert len(entries) == 1
+    assert entries[0]["new_tokens"] == 4
+
+    server_500 = fake_bin / "llama-server-500"
+    server_500.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "args = sys.argv[1:]\n"
+        "port = int(args[args.index('--port') + 1])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(500); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+        "        self.wfile.write(b'{\"error\":\"fatal\"}')\n"
+        "HTTPServer(('127.0.0.1', port), H).serve_forever()\n"
+    )
+    server_500.chmod(0o755)
+    runner_500 = SubprocessLlamacppRunner(bench, server_500, {}, tmp_path / "logs")
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        runner_500.run_completions(tmp_path / "m.gguf", {8: [1] * 8}, max_new_tokens=4, ctx_size=256, on_gpu=False)
+
+
+
 
 
 

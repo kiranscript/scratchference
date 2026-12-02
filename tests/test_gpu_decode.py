@@ -469,3 +469,167 @@ def test_cuda_graph_decode_has_one_graph_launch_and_handles_simulated_split(chec
         assert is_finite
         tokens.append(tok)
     assert tokens == eager.token_ids
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_graph_reuses_captures_across_generates_and_matches_eager(checkpoint, monkeypatch):
+    import dataclasses
+    from tiny import prompt
+
+    from scratchference.cuda_graph import CudaGraphDecoder
+    from scratchference.generation import Sampling, generate
+    from scratchference.loading import Placement
+
+    config = dataclasses.replace(engine_config(prefill_chunk_size=5, max_context_length=128), eos_token_id=-1)
+    model = load_model(checkpoint, config, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    prompt_a = prompt()[0].tolist()
+    prompt_b = list(reversed(prompt_a))
+    greedy = Sampling(temperature=0)
+
+    captures = []
+    orig_capture = CudaGraphDecoder._capture_bucket
+
+    def counting_capture(self, cache, bucket_len, pos_val, token_id):
+        captures.append(bucket_len)
+        return orig_capture(self, cache, bucket_len, pos_val, token_id)
+
+    monkeypatch.setattr(CudaGraphDecoder, "_capture_bucket", counting_capture)
+
+    eager_a = generate(config, model, prompt_a, max_new_tokens=16, sampling=greedy, use_cuda_graph=False)
+    eager_b = generate(config, model, prompt_b, max_new_tokens=16, sampling=greedy, use_cuda_graph=False)
+    assert eager_a.token_ids != eager_b.token_ids
+
+    graph_a = generate(config, model, prompt_a, max_new_tokens=16, sampling=greedy, use_cuda_graph=True)
+    assert graph_a.token_ids == eager_a.token_ids
+    assert len(captures) == 1
+    first_captures = len(captures)
+
+    # Second generate() on a different prompt reuses the captured bucket without re-capturing.
+    graph_b = generate(config, model, prompt_b, max_new_tokens=16, sampling=greedy, use_cuda_graph=True)
+    assert len(captures) == first_captures
+    assert graph_b.token_ids == eager_b.token_ids
+
+    # Returning to prompt_a (still different cache contents from prompt_b) also reuses and matches eager.
+    graph_a2 = generate(config, model, prompt_a, max_new_tokens=16, sampling=greedy, use_cuda_graph=True)
+    assert len(captures) == first_captures
+    assert graph_a2.token_ids == eager_a.token_ids
+
+    # Switching from graph decode back to eager forward_model on the same Cache flushes graph state cleanly.
+    from scratchference.cache import Cache
+    from scratchference.generation import decode_step, sample
+    from scratchference.model import forward_model, prefill
+
+    eager_cache = Cache(config)
+    mixed_cache = Cache(config)
+    prompt_t = torch.tensor([prompt_a], device="cuda")
+    tok_e = sample(prefill(config, model, prompt_t, eager_cache)[0, -1], greedy)
+    tok_m = sample(prefill(config, model, prompt_t, mixed_cache)[0, -1], greedy)
+    token_buf = torch.empty((1, 1), dtype=torch.long, device="cuda")
+    for _ in range(3):
+        tok_e = decode_step(config, model, eager_cache, token_buf, tok_e, greedy, use_cuda_graph=False)
+        tok_m = decode_step(config, model, mixed_cache, token_buf, tok_m, greedy, use_cuda_graph=True)
+        assert tok_m == tok_e
+    eager_next = forward_model(config, model, torch.tensor([[tok_e]], device="cuda"), eager_cache)
+    mixed_next = forward_model(config, model, torch.tensor([[tok_m]], device="cuda"), mixed_cache)
+    assert torch.equal(mixed_next.argmax(dim=-1), eager_next.argmax(dim=-1))
+
+    # measure_scratchference_headline warms every needed bucket before timing, so timed prompts trigger zero captures.
+    from gpu_run.headline import measure_scratchference_headline
+
+    captures.clear()
+    headline_cfg = dataclasses.replace(engine_config(prefill_chunk_size=5, max_context_length=256), eos_token_id=-1)
+    headline_model = load_model(checkpoint, headline_cfg, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    p50 = (prompt_a * 5)[:50]
+    p70 = (prompt_b * 6)[:70]
+    timed_captures = []
+    orig_gen = __import__("gpu_run.headline", fromlist=["generate"]).generate
+
+    def spy_gen(*args, **kwargs):
+        before = len(captures)
+        res = orig_gen(*args, **kwargs)
+        timed_captures.append(len(captures) - before)
+        return res
+
+    with monkeypatch.context() as m:
+        m.setattr("gpu_run.headline.generate", spy_gen)
+        hl = measure_scratchference_headline(headline_cfg, headline_model, {50: p50, 70: p70}, max_new_tokens=20)
+    assert [p["prompt_tokens"] for p in hl["prompts"]] == [50, 70]
+    assert timed_captures[0] >= 1  # untimed warmup generate captured bucket 64
+    assert timed_captures[1:] == [0, 0]  # both timed generate()s hit zero captures (64 and 128 already warmed)
+
+
+def test_build_segments_handles_empty_prelude_when_loop_starts_at_zero():
+    from scratchference.cuda_graph import _build_segments
+
+    cfg = engine_config()
+    object.__setattr__(cfg, "loop_layer_index_start", 0)
+    fake_layers = [SimpleNamespace(index=i, device=torch.device("cpu")) for i in range(cfg.num_hidden_layers)]
+    fake_model = SimpleNamespace(
+        embedding=torch.empty(0),
+        output_query=torch.empty(0),
+        layers=fake_layers,
+    )
+
+    unsplit = _build_segments(cfg, fake_model, split_layer=None)
+    assert len(unsplit) == 1
+    assert "after_prelude" not in unsplit[0].reads
+
+    split_in_loop = _build_segments(cfg, fake_model, split_layer=2)
+    assert "after_prelude" in split_in_loop[0].live_outs
+    pass1_first_seg = next(
+        seg for seg in split_in_loop if any(op[0] == "layer" and op[2] == 1 and op[3] for op in seg.ops)
+    )
+    assert pass1_first_seg.sources["after_prelude"] == 0
+
+    split_at_zero = _build_segments(cfg, fake_model, split_layer=0)
+    assert "after_prelude" in split_at_zero[0].live_outs
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_graph_decode_matches_eager_with_empty_prelude_on_cuda(checkpoint):
+    import dataclasses
+    from tiny import prompt
+
+    from scratchference.cache import Cache
+    from scratchference.cuda_graph import CudaGraphDecoder
+    from scratchference.generation import Sampling, sample
+    from scratchference.model import forward_model, prefill
+    from scratchference.loading import Placement
+
+    cfg = dataclasses.replace(engine_config(prefill_chunk_size=5, max_context_length=64), eos_token_id=-1)
+    model = load_model(checkpoint, cfg, Placement("cuda", "cuda", compute_dtype=torch.float16))
+    # Give layers 0..1 loop message weights so loop_layer_index_start=0 can execute end-to-end.
+    for idx in range(cfg.loop_layer_index_start):
+        donor = model.layers[cfg.loop_layer_index_start + idx]
+        model.layers[idx].message_queries = donor.message_queries
+        for name, weight in donor.weights.items():
+            if name.startswith("controllers."):
+                model.layers[idx].weights[name] = weight
+    object.__setattr__(cfg, "loop_layer_index_start", 0)
+
+    prompt_t = prompt().to("cuda")
+    greedy = Sampling(temperature=0)
+
+    eager_cache = Cache(cfg)
+    tok_e = sample(prefill(cfg, model, prompt_t, eager_cache)[0, -1], greedy)
+    eager_tokens = [tok_e]
+    for _ in range(4):
+        tok_e = sample(
+            forward_model(cfg, model, torch.tensor([[tok_e]], device="cuda"), eager_cache)[0, -1],
+            greedy,
+        )
+        eager_tokens.append(tok_e)
+
+    graph_cache = Cache(cfg)
+    tok_g = sample(prefill(cfg, model, prompt_t, graph_cache)[0, -1], greedy)
+    graph_tokens = [tok_g]
+    decoder = CudaGraphDecoder(cfg, model, split_layer=2)
+    for _ in range(4):
+        _, _, greedy_pair = decoder.step(graph_cache, tok_g)
+        tok_g = int(greedy_pair[0].item())
+        graph_tokens.append(tok_g)
+
+    assert graph_tokens == eager_tokens
+
+
+

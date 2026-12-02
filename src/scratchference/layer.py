@@ -10,8 +10,8 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from scratchference.cache import Cache, LayerApplicationCache, check_limits
+from scratchference import expert_kernel
 from scratchference.config import Config
-from scratchference.expert_kernel import fused_moe, should_use_kernel
 from scratchference.interventions import Interventions, Probe
 from scratchference.loading import PhysicalLayer
 from scratchference.precision import linear, rounded
@@ -460,8 +460,15 @@ def moe(
 
 def _moe_batched(config: Config, layer: PhysicalLayer, tokens: Tensor, chosen: Tensor, mix: Tensor) -> Tensor:
     """Fixed-shape MoE over `(token, slot)` pairs, avoiding host syncs on CUDA decode."""
-    if should_use_kernel(layer.experts, tokens):
-        return fused_moe(layer.experts, tokens, chosen, mix, config.mlp_gate_softcap, config.mlp_up_softcap)
+    if expert_kernel.should_use_kernel(layer.experts, tokens):
+        try:
+            return expert_kernel.fused_moe(
+                layer.experts, tokens, chosen, mix, config.mlp_gate_softcap, config.mlp_up_softcap
+            )
+        except Exception:
+            if expert_kernel.USE_KERNEL is True:
+                raise
+            expert_kernel._mark_kernel_failed()
     n_tokens, k = chosen.shape
     gate_w, up_w, down_w = layer.experts.float_weights(chosen.reshape(-1))
     x_slots = tokens.to(gate_w.dtype).unsqueeze(1).expand(-1, k, -1).reshape(n_tokens * k, 1, -1)

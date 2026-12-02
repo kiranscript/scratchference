@@ -27,7 +27,7 @@
     <div class="tile"><b class="pending">Pending GPU run</b><span>Go / No-Go recommendation (2×T4, <code>--study selfdraft</code>)</span></div>
     <div class="tile"><b class="pending">Pending GPU run</b><span>Best weight-byte speedup across 1-pass / 2-pass and k ∈ {2, 4, 8}</span></div>
     <div class="tile"><b>24 / 36 vs 48</b><span>Layer applications per step: 1-pass (~0.50×) / 2-pass (~0.75×) vs 3-pass</span></div>
-    <div class="tile"><b>592.9 / 296.5 MiB</b><span>1-pass 32k KV+sconv overhead: separate vs shared prelude &amp; coda</span></div>
+    <div class="tile"><b>593.0 / 296.5 MiB</b><span>1-pass 32k KV+sconv overhead: separate vs shared prelude &amp; coda</span></div>
   </div>
 
   <div class="card">
@@ -46,18 +46,18 @@
 
   <div class="card">
     <h2>Real Model KV + Short-Conv Cache Footprint at 32,768 Tokens (FP16, Split at Layer 13)</h2>
-    <div class="bar-row"><span>3-pass verifier (48 entries)</span><div class="bar muted" style="width:57.1%"></div><span>1,185.9 MiB</span></div>
-    <div class="bar-row"><span>+ 1-pass separate (+24)</span><div class="bar" style="width:85.7%"></div><span>1,778.8 MiB</span></div>
-    <div class="bar-row"><span>+ 1-pass shared (+12)</span><div class="bar" style="width:71.4%"></div><span>1,482.4 MiB</span></div>
-    <div class="bar-row"><span>+ 2-pass separate (+36)</span><div class="bar" style="width:100.0%"></div><span>2,075.3 MiB</span></div>
-    <div class="bar-row"><span>+ 2-pass shared (+24)</span><div class="bar" style="width:85.7%"></div><span>1,778.8 MiB</span></div>
+    <div class="bar-row"><span>3-pass verifier (48 entries)</span><div class="bar muted" style="width:57.1%"></div><span>1,186.0 MiB</span></div>
+    <div class="bar-row"><span>+ 1-pass separate (+24)</span><div class="bar" style="width:85.7%"></div><span>1,779.1 MiB</span></div>
+    <div class="bar-row"><span>+ 1-pass shared (+12)</span><div class="bar" style="width:71.4%"></div><span>1,482.5 MiB</span></div>
+    <div class="bar-row"><span>+ 2-pass separate (+36)</span><div class="bar" style="width:100.0%"></div><span>2,075.6 MiB</span></div>
+    <div class="bar-row"><span>+ 2-pass shared (+24)</span><div class="bar" style="width:85.7%"></div><span>1,779.1 MiB</span></div>
     <table>
       <tr><th>Model</th><th>Cache Option</th><th>Entries</th><th>GPU 0 (Combined)</th><th>GPU 1 (Combined)</th><th>Total (Combined)</th></tr>
-      <tr><td>baseline 3-pass</td><td>—</td><td>48</td><td>605.1 MiB</td><td>580.8 MiB</td><td>1,185.9 MiB</td></tr>
-      <tr><td>1-pass draft</td><td><code>separate</code></td><td>+24</td><td>+300.5 MiB (905.6 MiB)</td><td>+292.4 MiB (873.3 MiB)</td><td>+592.9 MiB (1,778.8 MiB)</td></tr>
-      <tr><td>1-pass draft</td><td><code>shared_prelude_coda</code></td><td>+12</td><td>+152.3 MiB (757.3 MiB)</td><td>+144.2 MiB (725.0 MiB)</td><td>+296.5 MiB (1,482.4 MiB)</td></tr>
-      <tr><td>2-pass draft</td><td><code>separate</code></td><td>+36</td><td>+452.8 MiB (1,057.8 MiB)</td><td>+436.6 MiB (1,017.5 MiB)</td><td>+889.4 MiB (2,075.3 MiB)</td></tr>
-      <tr><td>2-pass draft</td><td><code>shared_prelude_coda</code></td><td>+24</td><td>+304.5 MiB (909.6 MiB)</td><td>+288.4 MiB (869.2 MiB)</td><td>+592.9 MiB (1,778.8 MiB)</td></tr>
+      <tr><td>baseline 3-pass</td><td>—</td><td>48</td><td>605.1 MiB</td><td>580.9 MiB</td><td>1,186.0 MiB</td></tr>
+      <tr><td>1-pass draft</td><td><code>separate</code></td><td>+24</td><td>+300.6 MiB (905.7 MiB)</td><td>+292.5 MiB (873.4 MiB)</td><td>+593.0 MiB (1,779.1 MiB)</td></tr>
+      <tr><td>1-pass draft</td><td><code>shared_prelude_coda</code></td><td>+12</td><td>+152.3 MiB (757.4 MiB)</td><td>+144.2 MiB (725.1 MiB)</td><td>+296.5 MiB (1,482.5 MiB)</td></tr>
+      <tr><td>2-pass draft</td><td><code>separate</code></td><td>+36</td><td>+452.8 MiB (1,058.0 MiB)</td><td>+436.7 MiB (1,017.6 MiB)</td><td>+889.5 MiB (2,075.6 MiB)</td></tr>
+      <tr><td>2-pass draft</td><td><code>shared_prelude_coda</code></td><td>+24</td><td>+304.6 MiB (909.7 MiB)</td><td>+288.4 MiB (869.3 MiB)</td><td>+593.0 MiB (1,779.1 MiB)</td></tr>
     </table>
     <p class="note">Prelude (layers 0–5) and loop passes 0..p−1 match the 3-pass verifier on accepted tokens; only coda (layers 18–23) inputs differ.</p>
   </div>
