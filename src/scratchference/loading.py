@@ -73,14 +73,19 @@ def load_model(checkpoint: str | PathLike, config: Config, placement: Placement 
     layers = [load_layer(checkpoint, config, index, placement) for index in range(config.num_hidden_layers)]
     first, second = placement.first_device, placement.second_device
     with safe_open(checkpoint, framework="pt") as file:
+        # The checkpoint pads the unembedding past the real vocabulary. Those rows aren't read.
+        unembedding = file.get_slice("model.llm.unembed.weight")[: config.unpadded_vocab_size].to(
+            placement.compute_dtype
+        )
+        if not unembedding.isfinite().all():
+            raise ValueError(f"the unembedding is not all finite after converting to {placement.compute_dtype}")
         return Model(
             embedding=file.get_tensor("model.llm.embed.weight").to(first),
             embed_norm=file.get_tensor("model.llm.embed_norm.weight").to(first, torch.float32),
             layers=layers,
             output_query=file.get_tensor("model.llm.attn_res.output_query").to(second, torch.float32),
             norm=file.get_tensor("model.llm.norm.weight").to(second, torch.float32),
-            # The checkpoint pads the unembedding past the real vocabulary. Those rows aren't read.
-            unembedding=file.get_slice("model.llm.unembed.weight")[: config.unpadded_vocab_size].to(second),
+            unembedding=unembedding.to(second),
         )
 
 

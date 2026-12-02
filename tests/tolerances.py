@@ -45,6 +45,12 @@ SAMPLING_MAX_FREQUENCY_DIFF = 0.01
 # Expert-weight decoding against the reference's decoder and hand-computed values, FP32: max relative difference.
 DECODER_MAX_RELATIVE_DIFF = 1e-6
 
+# Fused Triton MoE kernel (FP16 compute) against `Experts.float_weights` + `linear` + softcap/sigmoid/mix: max
+# relative L2 difference. Measured over 10 random trials (including duplicate expert indices) on RTX 3050 in FP16:
+# 1.48e-4 (NVFP4 real), 1.01e-4 (MXFP8 real), 2.92e-5 (NVFP4 tiny), 4.41e-8 (MXFP8 tiny). Three times the worst
+# measured value.
+EXPERT_KERNEL_MAX_REL_L2 = 5e-4
+
 # Layer parity on the real checkpoint, in the GPU run: the engine's FP16 layer applications on a T4 against the
 # reference's FP32 layers on the CPU. Largest allowed value of each measurement, over every case. The run gates on
 # them only once the developer has accepted them, by setting the flag below. Until then it records and reports.

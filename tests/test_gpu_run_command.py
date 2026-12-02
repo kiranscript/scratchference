@@ -200,7 +200,17 @@ def test_the_summary_shows_what_the_run_measured():
     report = {
         "stages": [{"name": "transcript", "status": "passed", "seconds": 2.0}],
         "perplexity": {
-            "short": {"perplexity": 11.25, "predicted_tokens": 999, "from_position": 0},
+            "short": {
+                "perplexity": 11.25,
+                "predicted_tokens": 999,
+                "from_position": 0,
+                "unembedding_fp32_diff": {
+                    "tokens": 1000,
+                    "max_abs_difference": 0.0023,
+                    "mean_abs_difference": 0.00011,
+                    "top1_agreement": 0.998,
+                },
+            },
             "long_context": {"perplexity": 7.5, "predicted_tokens": 4000, "from_position": 8192},
             "thresholds": None,
             "gated": False,
@@ -213,7 +223,21 @@ def test_the_summary_shows_what_the_run_measured():
 
     text = summary(report)
 
-    for shown in ("11.25", "7.5", "from position 8192", "not gated", "32768", "11.1", "11.7", "1.9", "22.5", "0.81"):
+    shown_values = (
+        "11.25",
+        "7.5",
+        "from position 8192",
+        "0.0023",
+        "0.998",
+        "not gated",
+        "32768",
+        "11.1",
+        "11.7",
+        "1.9",
+        "22.5",
+        "0.81",
+    )
+    for shown in shown_values:
         assert shown in text, shown
     assert "coding" in text and "token limit" in text
 

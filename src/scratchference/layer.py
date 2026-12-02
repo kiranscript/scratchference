@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from scratchference.cache import Cache, LayerApplicationCache, check_limits
+from scratchference import expert_kernel
 from scratchference.config import Config
 from scratchference.interventions import Interventions, Probe
 from scratchference.loading import PhysicalLayer
@@ -37,6 +38,8 @@ def forward_layer(
     shared_chosen: Tensor | None = None,
     record_chosen: Callable[[Tensor], None] | None = None,
     probe: Probe | None = None,
+    check_positions: bool = True,
+    bucket_len: int | None = None,
 ) -> Tensor:
     """Apply a physical layer once.
 
@@ -53,8 +56,11 @@ def forward_layer(
     hidden_states, block_states = hidden_states.to(device), block_states.to(device)
     positions = positions.to(device)
     messages = None if messages is None else messages.to(device)
-    first = positions[:1]
-    if not torch.equal(positions, first + torch.arange(hidden_states.shape[1], device=positions.device)):
+    if positions.shape != (hidden_states.shape[1],) or (
+        check_positions
+        and hidden_states.shape[1] > 1
+        and not torch.equal(positions, positions[:1] + torch.arange(hidden_states.shape[1], device=positions.device))
+    ):
         raise ValueError("positions must be consecutive, one per token: packed sequences are not supported")
     if (messages is not None) != (pass_index > 0):
         raise ValueError("a layer receives messages on every pass after the first, and only then")
@@ -112,6 +118,7 @@ def forward_layer(
         shared_kv=shared_kv,
         record_kv=record_kv,
         on_kv=None if probe is None else partial(probe.on_kv, layer.index, pass_index),
+        bucket_len=bucket_len,
     )
     attention_output = short_conv(attention_output, weights["attn_sconv.weight"], preceding(entry, "attn"))
     attention_output = rounded(attention_output, compute)
@@ -285,6 +292,7 @@ def attention(
     shared_kv: tuple[Tensor, Tensor] | None = None,
     record_kv: Callable[[Tensor, Tensor], None] | None = None,
     on_kv: Callable[[Tensor, Tensor], None] | None = None,
+    bucket_len: int | None = None,
 ) -> Tensor:
     """Causal attention with relative-position logits, an attention sink and a gated output.
 
@@ -314,6 +322,7 @@ def attention(
     if is_global:
         q = log_scale(config, q, positions)
     q = q.transpose(1, 2)
+    static = bucket_len is not None and entry is not None and shared_kv is None
     if shared_kv is not None:
         k, v = shared_kv
     else:
@@ -326,15 +335,15 @@ def attention(
         if on_kv is not None:
             on_kv(k, v)
         if entry is not None:
-            k, v = entry.extend_keys_values(k, v)
+            k, v = (
+                entry.step_keys_values_static(k, v, positions, bucket_len)
+                if static
+                else entry.extend_keys_values(k, v)
+            )
         if record_kv is not None:
             record_kv(k, v)
     keys = k.shape[2]
 
-    # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
-    # The queries are the last of the keys' tokens.
-    places = torch.arange(keys, device=query_input.device)
-    distance = places[-length:, None] - places[None, :]
     # The logits are in the compute precision until the softmax, so what is added to them in place is rounded to it.
     logits = grouped_matmul(q.to(compute), k.transpose(2, 3))
     logits *= config.head_dim**-0.5
@@ -343,13 +352,27 @@ def attention(
     relative_states = rounded(l2_clip(relative_states, config.rel_l2_clip_threshold), compute)
     if is_global:
         relative_states = log_scale(config, relative_states, positions)
-    # No query here reaches keys before `near` within the relative extent, so their relative logits aren't computed.
     profile_bank = weights["attn.rel_logits_proj.proj"]
-    near = max(keys - length - profile_bank.shape[1] + 1, 0)
-    logits[..., near:] += relative_logits(profile_bank, relative_states, distance[:, near:])
-    visible = distance >= 0
-    if not is_global:
-        visible &= distance < config.sliding_window_size
+    if static:
+        slots = torch.arange(keys, device=query_input.device)
+        if is_global:
+            distance = positions[:, None] - slots[None, :]
+            visible = distance >= 0
+        else:
+            distance = (positions[:, None] - slots[None, :]) % keys
+            visible = distance <= positions[:, None]
+        logits += relative_logits(profile_bank, relative_states, distance)
+    else:
+        # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
+        # The queries are the last of the keys' tokens.
+        places = torch.arange(keys, device=query_input.device)
+        distance = places[-length:, None] - places[None, :]
+        # No query here reaches keys before `near` within the relative extent, so their relative logits aren't computed.
+        near = max(keys - length - profile_bank.shape[1] + 1, 0)
+        logits[..., near:] += relative_logits(profile_bank, relative_states, distance[:, near:])
+        visible = distance >= 0
+        if not is_global:
+            visible &= distance < config.sliding_window_size
     logits.masked_fill_(~visible, float("-inf"))
 
     # The sink is one more logit per query, with a zero value: it only absorbs probability.
@@ -394,6 +417,10 @@ def relative_logits(profile_bank: Tensor, states: Tensor, distance: Tensor) -> T
     return profile.gather(-1, index).masked_fill((distance < 0) | (distance >= extent), 0.0)
 
 
+# Maximum tokens per MoE call handled by the fixed-shape batched path instead of the per-expert loop.
+BATCHED_MOE_MAX_TOKENS = 2
+
+
 def moe(
     config: Config,
     layer: PhysicalLayer,
@@ -402,6 +429,7 @@ def moe(
     shared_chosen: Tensor | None = None,
     record_chosen: Callable[[Tensor], None] | None = None,
     on_routing: Callable[[Tensor, Tensor, int], None] | None = None,
+    batched: bool | None = None,
 ) -> Tensor:
     """Each token goes to its top experts. Their outputs are mixed by the router scores."""
     tokens = x.reshape(-1, x.shape[-1])
@@ -421,6 +449,38 @@ def moe(
     if on_routing is not None:
         on_routing(chosen, mix, scores.shape[-1])
 
+    use_batched = (tokens.is_cuda and 0 < tokens.shape[0] <= BATCHED_MOE_MAX_TOKENS) if batched is None else batched
+    output = (
+        _moe_batched(config, layer, tokens, chosen, mix)
+        if use_batched
+        else _moe_loop(config, layer, tokens, chosen, mix)
+    )
+    return rounded(output, layer.compute_dtype).view_as(x)
+
+
+def _moe_batched(config: Config, layer: PhysicalLayer, tokens: Tensor, chosen: Tensor, mix: Tensor) -> Tensor:
+    """Fixed-shape MoE over `(token, slot)` pairs, avoiding host syncs on CUDA decode."""
+    if expert_kernel.should_use_kernel(layer.experts, tokens):
+        try:
+            return expert_kernel.fused_moe(
+                layer.experts, tokens, chosen, mix, config.mlp_gate_softcap, config.mlp_up_softcap
+            )
+        except Exception:
+            if expert_kernel.USE_KERNEL is True:
+                raise
+            expert_kernel._mark_kernel_failed()
+    n_tokens, k = chosen.shape
+    gate_w, up_w, down_w = layer.experts.float_weights(chosen.reshape(-1))
+    x_slots = tokens.to(gate_w.dtype).unsqueeze(1).expand(-1, k, -1).reshape(n_tokens * k, 1, -1)
+    gate = torch.bmm(x_slots, gate_w.transpose(1, 2)).float()
+    up = torch.bmm(x_slots, up_w.transpose(1, 2)).float()
+    activated = softcap(gate, config.mlp_gate_softcap) * torch.sigmoid(gate) * softcap(up, config.mlp_up_softcap)
+    down = torch.bmm(activated.to(down_w.dtype), down_w.transpose(1, 2)).float()
+    return (down.view(n_tokens, k, -1) * mix.unsqueeze(-1)).sum(dim=1)
+
+
+def _moe_loop(config: Config, layer: PhysicalLayer, tokens: Tensor, chosen: Tensor, mix: Tensor) -> Tensor:
+    """Per-expert MoE loop, decoding each distinct expert once for CPU and larger prefill batches."""
     output = torch.zeros_like(tokens)
     for expert in chosen.unique().tolist():
         token, slot = torch.where(chosen == expert)
@@ -429,4 +489,4 @@ def moe(
         up = linear(tokens[token], up_weight)
         activated = softcap(gate, config.mlp_gate_softcap) * torch.sigmoid(gate) * softcap(up, config.mlp_up_softcap)
         output.index_add_(0, token, linear(activated, down_weight) * mix[token, slot, None])
-    return rounded(output, layer.compute_dtype).view_as(x)
+    return output

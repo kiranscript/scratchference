@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Self-Speculative Loop Draft Spike (#40) — Findings Skeleton</title>
+<style>
+  :root { --bg:#f8fafc; --card:#fff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --accent:#2563eb; --amber:#d97706; --radius:10px; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,sans-serif; }
+  .wrap { max-width:1040px; margin:0 auto; display:grid; gap:18px; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; }
+  .tile,.card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:16px; }
+  .tile b { font-size:22px; display:block; margin-bottom:4px; }
+  .pending { color:var(--amber); }
+  .tile span,.note { font-size:13px; color:var(--muted); margin:8px 0 0; }
+  table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+  th,td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--border); }
+  th:first-child,td:first-child,th:nth-child(2),td:nth-child(2) { text-align:left; }
+  .bar-row { display:grid; grid-template-columns:165px 1fr 90px; align-items:center; gap:10px; margin:6px 0; font-size:13px; }
+  .bar { height:14px; border-radius:3px; background:var(--accent); }
+  .bar.muted { background:#94a3b8; }
+  code { font-size:12px; }
+</style></head><body>
+<div class="wrap">
+  <h1>Self-Speculative Loop Draft Spike (#40) — Findings Skeleton</h1>
+
+  <div class="tiles">
+    <div class="tile"><b class="pending">Pending GPU run</b><span>Go / No-Go recommendation (2×T4, <code>--study selfdraft</code>)</span></div>
+    <div class="tile"><b class="pending">Pending GPU run</b><span>Best weight-byte speedup across 1-pass / 2-pass and k ∈ {2, 4, 8}</span></div>
+    <div class="tile"><b>24 / 36 vs 48</b><span>Layer applications per step: 1-pass (~0.50×) / 2-pass (~0.75×) vs 3-pass</span></div>
+    <div class="tile"><b>593.0 / 296.5 MiB</b><span>1-pass 32k KV+sconv overhead: separate vs shared prelude &amp; coda</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Real Model (Inkling 2 Mini on 2×T4, FP16) — Pending GPU Run</h2>
+    <table>
+      <tr><th>Draft</th><th>k</th><th>Top-1 Agree</th><th>E[accept] (Actual / i.i.d.)</th><th>Verify Distinct Experts (vs 8)</th><th>Verify Bytes / Base</th><th>Expected Speedup (Total)</th><th>Verdict</th></tr>
+      <tr><td>1-pass (24 apps)</td><td>2</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td></tr>
+      <tr><td>1-pass (24 apps)</td><td>4</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td></tr>
+      <tr><td>1-pass (24 apps)</td><td>8</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td></tr>
+      <tr><td>2-pass (36 apps)</td><td>2</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td></tr>
+      <tr><td>2-pass (36 apps)</td><td>4</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td></tr>
+      <tr><td>2-pass (36 apps)</td><td>8</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td><td class="pending">Pending</td></tr>
+    </table>
+    <p class="note">Run <code>uv run python -m gpu_run --study selfdraft</code> to populate all 5 committed passages (<code>perplexity_short</code>, <code>code</code>, <code>mathematics</code>, <code>non_english</code>, <code>perplexity_long</code> + 8,192+ slice) and overwrite <code>summary.md</code> / <code>self_draft.html</code>.</p>
+  </div>
+
+  <div class="card">
+    <h2>Real Model KV + Short-Conv Cache Footprint at 32,768 Tokens (FP16, Split at Layer 13)</h2>
+    <div class="bar-row"><span>3-pass verifier (48 entries)</span><div class="bar muted" style="width:57.1%"></div><span>1,186.0 MiB</span></div>
+    <div class="bar-row"><span>+ 1-pass separate (+24)</span><div class="bar" style="width:85.7%"></div><span>1,779.1 MiB</span></div>
+    <div class="bar-row"><span>+ 1-pass shared (+12)</span><div class="bar" style="width:71.4%"></div><span>1,482.5 MiB</span></div>
+    <div class="bar-row"><span>+ 2-pass separate (+36)</span><div class="bar" style="width:100.0%"></div><span>2,075.6 MiB</span></div>
+    <div class="bar-row"><span>+ 2-pass shared (+24)</span><div class="bar" style="width:85.7%"></div><span>1,779.1 MiB</span></div>
+    <table>
+      <tr><th>Model</th><th>Cache Option</th><th>Entries</th><th>GPU 0 (Combined)</th><th>GPU 1 (Combined)</th><th>Total (Combined)</th></tr>
+      <tr><td>baseline 3-pass</td><td>—</td><td>48</td><td>605.1 MiB</td><td>580.9 MiB</td><td>1,186.0 MiB</td></tr>
+      <tr><td>1-pass draft</td><td><code>separate</code></td><td>+24</td><td>+300.6 MiB (905.7 MiB)</td><td>+292.5 MiB (873.4 MiB)</td><td>+593.0 MiB (1,779.1 MiB)</td></tr>
+      <tr><td>1-pass draft</td><td><code>shared_prelude_coda</code></td><td>+12</td><td>+152.3 MiB (757.4 MiB)</td><td>+144.2 MiB (725.1 MiB)</td><td>+296.5 MiB (1,482.5 MiB)</td></tr>
+      <tr><td>2-pass draft</td><td><code>separate</code></td><td>+36</td><td>+452.8 MiB (1,058.0 MiB)</td><td>+436.7 MiB (1,017.6 MiB)</td><td>+889.5 MiB (2,075.6 MiB)</td></tr>
+      <tr><td>2-pass draft</td><td><code>shared_prelude_coda</code></td><td>+24</td><td>+304.6 MiB (909.7 MiB)</td><td>+288.4 MiB (869.3 MiB)</td><td>+593.0 MiB (1,779.1 MiB)</td></tr>
+    </table>
+    <p class="note">Prelude (layers 0–5) and loop passes 0..p−1 match the 3-pass verifier on accepted tokens; only coda (layers 18–23) inputs differ.</p>
+  </div>
+
+  <div class="card">
+    <h2>CPU Tiny-Config Harness Verification (Random Weights, FP32, 5 × 12 = 60 Tokens)</h2>
+    <svg viewBox="0 0 660 256" width="100%" height="256" xmlns="http://www.w3.org/2000/svg">
+      <line x1="442.0" y1="12" x2="442.0" y2="240" stroke="#dc2626" stroke-dasharray="4 3" stroke-width="1.5"/>
+      <text x="442.0" y="253" text-anchor="middle" font-size="11" fill="#dc2626">1.00× break-even</text>
+      <text x="82" y="36" text-anchor="end" font-size="12" fill="#334155">1p k=2</text><rect x="90" y="20" width="389.1" height="12" rx="3" fill="#2563eb"/><text x="485.1" y="30" font-size="11" fill="#1e3a8a">1.105×</text><rect x="90" y="34" width="391.3" height="10" rx="3" fill="#94a3b8"/><text x="487.3" y="43" font-size="11" fill="#475569">1.112× (no unembed)</text>
+      <text x="82" y="74" text-anchor="end" font-size="12" fill="#334155">1p k=4</text><rect x="90" y="58" width="330.4" height="12" rx="3" fill="#2563eb"/><text x="426.4" y="68" font-size="11" fill="#1e3a8a">0.939×</text><rect x="90" y="72" width="333.0" height="10" rx="3" fill="#94a3b8"/><text x="429.0" y="81" font-size="11" fill="#475569">0.946× (no unembed)</text>
+      <text x="82" y="112" text-anchor="end" font-size="12" fill="#334155">1p k=8</text><rect x="90" y="96" width="220.8" height="12" rx="3" fill="#2563eb"/><text x="316.8" y="106" font-size="11" fill="#1e3a8a">0.627×</text><rect x="90" y="110" width="223.0" height="10" rx="3" fill="#94a3b8"/><text x="319.0" y="119" font-size="11" fill="#475569">0.634× (no unembed)</text>
+      <text x="82" y="150" text-anchor="end" font-size="12" fill="#334155">2p k=2</text><rect x="90" y="134" width="238.3" height="12" rx="3" fill="#2563eb"/><text x="334.3" y="144" font-size="11" fill="#1e3a8a">0.677×</text><rect x="90" y="148" width="238.8" height="10" rx="3" fill="#94a3b8"/><text x="334.8" y="157" font-size="11" fill="#475569">0.678× (no unembed)</text>
+      <text x="82" y="188" text-anchor="end" font-size="12" fill="#334155">2p k=4</text><rect x="90" y="172" width="157.9" height="12" rx="3" fill="#2563eb"/><text x="253.9" y="182" font-size="11" fill="#1e3a8a">0.449×</text><rect x="90" y="186" width="158.3" height="10" rx="3" fill="#94a3b8"/><text x="254.3" y="195" font-size="11" fill="#475569">0.450× (no unembed)</text>
+      <text x="82" y="226" text-anchor="end" font-size="12" fill="#334155">2p k=8</text><rect x="90" y="210" width="152.0" height="12" rx="3" fill="#2563eb"/><text x="248.0" y="220" font-size="11" fill="#1e3a8a">0.432×</text><rect x="90" y="224" width="152.5" height="10" rx="3" fill="#94a3b8"/><text x="248.5" y="233" font-size="11" fill="#475569">0.433× (no unembed)</text>
+    </svg>
+    <table>
+      <tr><th>Draft</th><th>k</th><th>Tokens/Round</th><th>Distinct Experts (vs 3)</th><th>Verify/Base</th><th>Speedup (Total)</th><th>Speedup (No Unembed)</th><th>Break-Even Accept</th></tr>
+      <tr><td>1-pass</td><td>2</td><td>2.200</td><td>4.64</td><td>1.073×</td><td>1.105×</td><td>1.112×</td><td>0.99</td></tr>
+      <tr><td>1-pass</td><td>4</td><td>2.750</td><td>5.17</td><td>1.097×</td><td>0.939×</td><td>0.946×</td><td>1.93</td></tr>
+      <tr><td>1-pass</td><td>8</td><td>3.000</td><td>5.59</td><td>1.116×</td><td>0.627×</td><td>0.634×</td><td>3.78</td></tr>
+      <tr><td>2-pass</td><td>2</td><td>1.714</td><td>4.64</td><td>1.073×</td><td>0.677×</td><td>0.678×</td><td>1.53</td></tr>
+      <tr><td>2-pass</td><td>4</td><td>1.800</td><td>5.17</td><td>1.097×</td><td>0.449×</td><td>0.450×</td><td>3.01</td></tr>
+      <tr><td>2-pass</td><td>8</td><td>3.000</td><td>5.59</td><td>1.116×</td><td>0.432×</td><td>0.433×</td><td>5.95</td></tr>
+    </table>
+    <p class="note">Random-weight tiny config (NVFP4 layers 0–5, MXFP8 layers 6–7): validates measurement pipeline only; does not predict Inkling 2 Mini.</p>
+  </div>
+</div></body></html>
