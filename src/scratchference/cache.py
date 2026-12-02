@@ -53,7 +53,8 @@ class LayerApplicationCache:
     """One layer application's keys and values, and the last inputs of its four short convolutions.
 
     A global layer keeps every token's keys and values, in room set aside for the context cap. A local layer keeps
-    only those the next token's window still reaches: the last `window - 1`.
+    those the next token's window still reaches in a fixed ring buffer of `window` entries (so static decode reads
+    all `window` slots in place without `torch.cat`).
     """
 
     def __init__(self, capacity: int, window: int | None):
@@ -62,6 +63,7 @@ class LayerApplicationCache:
         self.length = 0  # tokens seen, which for a local layer is more than it keeps
         self._keys_values: tuple[Tensor, Tensor] | None = None
         self._convolution_inputs: dict[str, Tensor] = {}
+        self._ring = False
 
     def extend_keys_values(self, keys: Tensor, values: Tensor) -> tuple[Tensor, Tensor]:
         """Take new tokens' keys and values, [batch, kv heads, sequence, head dim].
@@ -79,6 +81,10 @@ class LayerApplicationCache:
             self.length += new
             return tuple(room[:, :, : self.length] for room in self._keys_values)
 
+        if self._ring and self._keys_values is not None:
+            self._keys_values = tuple(_unroll_ring(room, self.length, self.window) for room in self._keys_values)
+            self._ring = False
+
         if self._keys_values is not None:
             keys, values = (torch.cat(pair, dim=2) for pair in zip(self._keys_values, (keys, values)))
         # Copies, so that the tokens the window has passed can be freed.
@@ -86,14 +92,75 @@ class LayerApplicationCache:
         self.length += new
         return keys, values
 
+    def to_static_ring(self) -> None:
+        """Convert a local cache's kept entries once into a fixed `window`-slot ring buffer for static decode."""
+        if self.window is None or self._ring or self._keys_values is None:
+            return
+        width = self.window
+        rings = []
+        for x in self._keys_values:
+            room = x.new_zeros(*x.shape[:2], width, x.shape[3])
+            _write_ring(room, x, self.length - x.shape[2], width)
+            rings.append(room)
+        self._keys_values = (rings[0], rings[1])
+        self._ring = True
+
+    def step_keys_values_static(
+        self, keys: Tensor, values: Tensor, position: Tensor, bucket_len: int
+    ) -> tuple[Tensor, Tensor]:
+        """Write one decode token (`[1, kv heads, 1, head dim]`) at device `position` and return fixed-shape KV."""
+        assert self._keys_values is not None
+        slot = position % self.window if self.window is not None else position
+        for room, x in zip(self._keys_values, (keys, values)):
+            room.index_copy_(2, slot, x)
+        if self.window is not None:
+            return self._keys_values
+        return self._keys_values[0][:, :, :bucket_len], self._keys_values[1][:, :, :bucket_len]
+
     def extend_convolution(self, name: str, inputs: Tensor, taps: int) -> Tensor:
         """Take new tokens' inputs to a short convolution, [batch, sequence, channels].
 
         Returns them preceded by the `taps - 1` tokens before them, zeros at the start of a sequence.
         """
-        past = self._convolution_inputs.get(name)
-        if past is None:
-            past = inputs.new_zeros(inputs.shape[0], taps - 1, inputs.shape[2])
-        extended = torch.cat([past, inputs], dim=1)
-        self._convolution_inputs[name] = extended[:, extended.shape[1] - (taps - 1) :].clone()
+        buf = self._convolution_inputs.get(name)
+        shape = (inputs.shape[0], taps - 1, inputs.shape[2])
+        if buf is None or buf.shape != shape:
+            buf = inputs.new_zeros(*shape)
+            self._convolution_inputs[name] = buf
+        extended = torch.cat([buf, inputs], dim=1)
+        if taps > 1:
+            buf.copy_(extended[:, extended.shape[1] - (taps - 1) :])
         return extended
+
+
+def _write_ring(room: Tensor, x: Tensor, start_pos: int, width: int) -> None:
+    """Write the trailing `min(x.shape[2], width)` tokens into ring `room` at `(start_pos + ...) % width`."""
+    new = x.shape[2]
+    if new == 0:
+        return
+    if new == 1:
+        slot = start_pos % width
+        room[:, :, slot : slot + 1] = x
+        return
+    write = min(new, width)
+    tail = x[:, :, new - write :]
+    dst = (start_pos + new - write) % width
+    first = min(write, width - dst)
+    room[:, :, dst : dst + first] = tail[:, :, :first]
+    if first < write:
+        room[:, :, : write - first] = tail[:, :, first:]
+
+
+def _unroll_ring(room: Tensor, length: int, width: int) -> Tensor:
+    """Materialize the last `min(length, width - 1)` ring entries oldest-first in a contiguous tensor."""
+    if length == 0 or width <= 1:
+        return room[:, :, :0].clone()
+    if length <= width - 1:
+        return room[:, :, :length].clone()
+    hole = length % width
+    parts = []
+    if hole + 1 < width:
+        parts.append(room[:, :, hole + 1 :])
+    if hole > 0:
+        parts.append(room[:, :, :hole])
+    return torch.cat(parts, dim=2) if len(parts) > 1 else parts[0].clone()

@@ -450,7 +450,8 @@ class Job:
         step = measured["step_profile"]
         print(
             f"decode {measured['decode_tokens_per_second']:.3g} tok/s; "
-            f"step {step['wall_ms']:.1f} ms ({step['gpu_kernels']} kernels, {step['host_syncs']} syncs)",
+            f"step {step['wall_ms']:.1f} ms ({step['gpu_kernels']} kernels, "
+            f"{step.get('host_launches', 0)} launches, {step['host_syncs']} syncs)",
             flush=True,
         )
 

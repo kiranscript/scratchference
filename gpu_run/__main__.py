@@ -93,7 +93,8 @@ def decode_summary(report: dict) -> list[str]:
     if step:
         lines.append(
             f"  one step: wall {step['wall_ms']:.1f} ms, GPU busy {step['gpu_busy_ms']:.1f} ms, "
-            f"{step['gpu_kernels']} kernels, {step['host_syncs']} syncs, {step['d2h_reads']} D2H"
+            f"{step['gpu_kernels']} kernels, {step.get('host_launches', 0)} launches, "
+            f"{step['host_syncs']} syncs, {step['d2h_reads']} D2H"
         )
     return lines
 
