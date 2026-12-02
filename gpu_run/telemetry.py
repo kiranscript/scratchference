@@ -9,6 +9,7 @@ from torch import Tensor
 
 from scratchference.config import Config
 from scratchference.interventions import Interventions
+from scratchference.model import NonFiniteLogitsError
 
 GATE_HIST_BINS = 10_000
 
@@ -110,6 +111,8 @@ class _AbsHistogram:
         flat = values.detach().abs().reshape(-1).to(torch.float64)
         if flat.numel() == 0:
             return
+        if not torch.isfinite(flat).all():
+            raise NonFiniteLogitsError("message gate activations are not all finite before the logits check")
         bins = (flat.clamp(0.0, 1.0) * self.num_bins).to(torch.int64).clamp(max=self.num_bins - 1)
         self.counts += torch.bincount(bins, minlength=self.num_bins).to(device="cpu", dtype=torch.int64)
 

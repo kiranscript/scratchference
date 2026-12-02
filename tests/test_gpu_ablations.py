@@ -193,6 +193,13 @@ def test_paired_block_bootstrap_small_n_and_validation_errors():
         paired_block_bootstrap(torch.zeros(4), torch.ones(4), torch.ones(4), torch.ones(4), n_resamples=0)
 
 
+def test_paired_block_bootstrap_samples_tokens_at_both_passage_ends():
+    kld = torch.zeros(1000, dtype=torch.float64)
+    kld[[0, -1]] = 1.0
+    interval = paired_block_bootstrap(kld, torch.ones_like(kld), kld, kld)["mean_kld"]
+    assert interval["low"] <= kld.mean() <= interval["high"]
+
+
 def test_measure_baseline_validates_from_position_and_token_length(model, tmp_path):
     tokens = prompt()[0].tolist()
     with pytest.raises(ValueError, match="from_position"):
@@ -398,9 +405,12 @@ def test_non_finite_logits_propagate_immediately_and_clean_up_baseline_scratch(m
     broken_early_model = dataclasses.replace(model, embedding=nan_embedding)
 
     failed_early = tmp_path / "failed_early.bin"
-    with pytest.raises(NonFiniteLogitsError, match="not all finite"):
-        measure_baseline(CONFIG, broken_early_model, token_ids, failed_early, from_position=5, collect_telemetry=False)
-    assert not failed_early.exists()
+    for collect_telemetry in (False, True):
+        with pytest.raises(NonFiniteLogitsError, match="not all finite"):
+            measure_baseline(
+                CONFIG, broken_early_model, token_ids, failed_early, from_position=5, collect_telemetry=collect_telemetry
+            )
+        assert not failed_early.exists()
 
     with pytest.raises(NonFiniteLogitsError, match="not all finite"):
         evaluate_intervention(CONFIG, broken_early_model, token_ids, baseline, Interventions())

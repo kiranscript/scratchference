@@ -464,6 +464,20 @@ def test_study_non_finite_logits_fail_fast(study_checkpoint, study_config, monke
     assert list(abl_report["study"]["conditions"]) == ["topk_8_4_4"]
 
 
+def test_interrupted_report_replace_preserves_previous_checkpoint(tmp_path, monkeypatch):
+    results = tmp_path / "results.json"
+    previous = {"conditions": {"first": {"status": "passed"}}}
+    job_module.write_report(previous, results)
+
+    def fail_replace(source, target):
+        raise OSError("interrupted before replace")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="interrupted"):
+        job_module.write_report({"conditions": {}}, results)
+    assert json.loads(results.read_text()) == previous
+
+
 def test_study_summary_markdown_cleanup_and_cli_summary(study_checkpoint, study_config, tmp_path):
     results_path = tmp_path / "results.json"
     results_path.write_text(
@@ -516,6 +530,8 @@ def test_study_summary_markdown_cleanup_and_cli_summary(study_checkpoint, study_
         )
     ]
     assert ranked_names == expected_ranked
+    assert "Tier A KLD (95% CI)" not in md_text
+    assert "mean KLD [95% CI]" in md_text
 
     for expected in (
         "loop",

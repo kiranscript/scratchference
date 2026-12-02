@@ -98,7 +98,9 @@ def run_stages(stages: list[Stage], results: Path) -> bool:
 
 
 def write_report(report: dict, results: Path) -> None:
-    results.write_text(json.dumps(report, indent=2))
+    pending = results.with_suffix(".tmp")
+    pending.write_text(json.dumps(report, indent=2))
+    pending.replace(results)
 
 
 def check_fp8_conversion(device: str) -> None:
@@ -544,15 +546,21 @@ def _render_ranking_section(study: dict, ranked: list[tuple[str, dict]]) -> list
         return []
     tier_a = study.get("tier_a_passages", [])
     tier_b = study.get("tier_b_passage", "perplexity_long")
+    tier_a_metrics = {name: entry["tier_a_aggregate"]["token_weighted"] for name, entry in ranked}
+    top1_ranks = {
+        name: rank
+        for rank, name in enumerate(sorted(tier_a_metrics, key=lambda name: -tier_a_metrics[name]["top1_agreement"]), 1)
+    }
+    ppl_ranks = {
+        name: rank
+        for rank, name in enumerate(sorted(tier_a_metrics, key=lambda name: tier_a_metrics[name]["perplexity_delta"]), 1)
+    }
     rows = []
     for rank, (name, entry) in enumerate(ranked, start=1):
         passages = entry["passages"]
-        tw = entry["tier_a_aggregate"]["token_weighted"]
+        tw = tier_a_metrics[name]
         tier_a_entries = [passages[p] for p in tier_a if p in passages]
         p99 = max(r["kld"]["p99"] for r in tier_a_entries)
-        total_pred = sum(r["predicted_tokens"] for r in tier_a_entries)
-        ci_low = sum(r["ci_95"]["mean_kld"]["low"] * r["predicted_tokens"] for r in tier_a_entries) / total_pred
-        ci_high = sum(r["ci_95"]["mean_kld"]["high"] * r["predicted_tokens"] for r in tier_a_entries) / total_pred
 
         tb = passages.get(tier_b)
         tb_kld = f"{tb['kld']['mean']:.4g}" if tb is not None else "—"
@@ -568,9 +576,8 @@ def _render_ranking_section(study: dict, ranked: list[tuple[str, dict]]) -> list
                 entry["savings_note"],
                 f"{tw['mean_kld']:.4g}",
                 f"{p99:.4g}",
-                f"[{ci_low:.4g}, {ci_high:.4g}]",
-                f"{tw['top1_agreement']:.3f}",
-                f"{tw['perplexity_delta']:+.3g} ({tw['perplexity_delta_pct']:+.2f}%)",
+                f"{tw['top1_agreement']:.3f} (#{top1_ranks[name]})",
+                f"{tw['perplexity_delta']:+.3g} ({tw['perplexity_delta_pct']:+.2f}%, #{ppl_ranks[name]})",
                 tb_kld,
                 tb_top1,
                 tb_ppl,
@@ -578,14 +585,13 @@ def _render_ranking_section(study: dict, ranked: list[tuple[str, dict]]) -> list
         )
     long_from = study.get("sizes", {}).get("long_context_from", Config.log_scaling_n_floor)
     headers = [
-        "Rank",
+        "KLD Rank",
         "Condition",
         "Track",
         "Category",
         "Savings",
         "Tier A KLD (mean)",
         "Tier A KLD (p99)",
-        "Tier A KLD (95% CI)",
         "Tier A Top-1",
         "Tier A PPL Delta",
         "Tier B KLD",
@@ -593,9 +599,9 @@ def _render_ranking_section(study: dict, ranked: list[tuple[str, dict]]) -> list
         "Tier B PPL Delta",
     ]
     note = (
-        f"_Tier A metrics are predicted-token-weighted across {len(tier_a)} Tier A passages "
-        f"(p99 is the worst per-passage p99; 95% CI is the token-weighted paired block-bootstrap envelope). "
-        f"Tier B evaluates `{tier_b}` from position {long_from:,} (positions >= 8,192 on full GPU runs)._"
+        f"_Tier A ranks use predicted-token-weighted means across {len(tier_a)} passages. "
+        f"The p99 column shows the largest per-passage p99. Savings describe separate theoretical costs. "
+        f"Tier B evaluates `{tier_b}` from position {long_from:,}._"
     )
     return ["## Condition Ranking (Tier A & Tier B)", "", *_md_table(headers, rows), "", note, ""]
 
@@ -613,12 +619,16 @@ def _render_domain_section(study: dict, ranked: list[tuple[str, dict]]) -> list[
             if r is None:
                 cells.append("—")
             else:
-                cells.append(f"{r['kld']['mean']:.4g} / {r['top1_agreement']:.3f} / {r['perplexity_delta']:+.3g}")
+                ci = r["ci_95"]["mean_kld"]
+                cells.append(
+                    f"{r['kld']['mean']:.4g} [{ci['low']:.4g}, {ci['high']:.4g}] / "
+                    f"{r['top1_agreement']:.3f} / {r['perplexity_delta']:+.3g}"
+                )
         rows.append(cells)
     return [
         "## Per-Domain Tier A Breakdown",
         "",
-        "_Each cell shows `mean KLD / Top-1 agreement / PPL delta`._",
+        "_Each cell shows mean KLD [95% CI] / top-1 agreement / perplexity delta._",
         "",
         *_md_table(["Condition", *tier_a], rows),
         "",
@@ -705,9 +715,9 @@ def _render_telemetry_section(telemetry: dict[str, dict]) -> list[str]:
                     "Pass",
                     "Channel",
                     "abs(forget) mean",
-                    "abs(forget) p95",
+                    "abs(forget) mean passage p95",
                     "abs(gain) mean",
-                    "abs(gain) p95",
+                    "abs(gain) mean passage p95",
                     "cos(x, message)",
                     "rel update ratio",
                 ],

@@ -16,7 +16,7 @@ from scratchference.cache import Cache
 from scratchference.config import Config
 from scratchference.interventions import Interventions
 from scratchference.loading import Model
-from scratchference.model import NonFiniteLogitsError, forward_model
+from scratchference.model import forward_model
 
 KLD_SLICE_ROWS: int = 64
 
@@ -192,7 +192,7 @@ MOE_CONDITIONS: tuple[ConditionSpec, ...] = (
         category="route_reuse",
         interventions=Interventions(route_reuse_source=((2, 1),)),
         tier_b=True,
-        savings_note="up to 1.5x fewer unique loop experts/token",
+        savings_note="up to 2x fewer unique loop experts/token",
     ),
 )
 
@@ -223,7 +223,7 @@ def paired_block_bootstrap(
     n_resamples: int = 1000,
     seed: int = 0,
 ) -> dict:
-    """Deterministic paired moving-block bootstrap 95% CIs over contiguous token blocks."""
+    """Deterministic paired block-bootstrap 95% CIs over contiguous token blocks."""
     if block_size < 1:
         raise ValueError(f"block_size must be at least 1, not {block_size}")
     if n_resamples < 1:
@@ -239,20 +239,24 @@ def paired_block_bootstrap(
         raise ValueError("cannot bootstrap empty metric tensors")
     if any(v.numel() != n for v in vectors[1:]):
         raise ValueError(f"all metric tensors must have equal length, got {[v.numel() for v in vectors]}")
-    kld_t, top1_t, base_t, abl_t = vectors
-
     effective_block = min(block_size, max(1, n // 2)) if n >= 2 else 1
-    n_blocks = math.ceil(n / effective_block)
-    max_start = n - effective_block
+    edges = torch.arange(0, n, effective_block)
+    edges = torch.cat((edges, edges.new_tensor([n])))
+    block_lengths = edges.diff()
+    n_blocks = len(block_lengths)
 
     generator = torch.Generator(device="cpu").manual_seed(seed)
-    starts = torch.randint(0, max_start + 1, (n_resamples, n_blocks), generator=generator)
-    offsets = torch.arange(effective_block, dtype=torch.int64)
-    indices = (starts.unsqueeze(-1) + offsets).reshape(n_resamples, -1)[:, :n]
-
-    kld_samples = kld_t[indices].mean(dim=1)
-    top1_samples = top1_t[indices].mean(dim=1)
-    ppl_delta_samples = abl_t[indices].mean(dim=1).exp() - base_t[indices].mean(dim=1).exp()
+    sampled_blocks = torch.randint(n_blocks, (n_resamples, n_blocks), generator=generator)
+    sampled_lengths = block_lengths[sampled_blocks].sum(dim=1)
+    # Each token belongs to one block, including both ends of the passage.
+    # Count actual tokens when the final block is shorter.
+    totals = torch.stack(vectors).cumsum(dim=1)
+    totals = F.pad(totals, (1, 0))
+    block_totals = totals[:, edges].diff(dim=1)
+    kld_samples, top1_samples, base_samples, abl_samples = (
+        block_totals[:, sampled_blocks].sum(dim=2) / sampled_lengths
+    )
+    ppl_delta_samples = abl_samples.exp() - base_samples.exp()
 
     quantiles = torch.tensor([0.025, 0.975], dtype=torch.float64)
     return {
@@ -306,11 +310,6 @@ def _model_uses_cuda(model: Model) -> bool:
     )
 
 
-def _check_finite_logits(logits: Tensor) -> None:
-    if not torch.isfinite(logits).all():
-        raise NonFiniteLogitsError("the logits are not all finite before the softcap")
-
-
 def _slice_log_probs_losses_top1(
     logits: Tensor, passage_tensor: Tensor, first: int, start: int, end: int
 ) -> tuple[Tensor, Tensor, Tensor]:
@@ -318,7 +317,7 @@ def _slice_log_probs_losses_top1(
     sub_targets = passage_tensor[0, start + 1 : end + 1].to(sub_lp.device)
     sub_losses = F.nll_loss(sub_lp, sub_targets, reduction="none").double().cpu()
     sub_top1 = sub_lp.argmax(dim=-1).to(dtype=torch.int64, device="cpu")
-    return sub_lp.cpu(), sub_losses, sub_top1
+    return sub_lp, sub_losses, sub_top1
 
 
 @torch.inference_mode()
@@ -367,7 +366,6 @@ def measure_baseline(
         for first in range(0, len(tokens_list), config.prefill_chunk_size):
             chunk = passage_tensor[:, first : first + config.prefill_chunk_size]
             logits = forward_model(config, model, chunk, cache, probe=telemetry)[0]
-            _check_finite_logits(logits)
 
             pred_end = min(first + logits.shape[0], predictions)
             pre_end = min(pred_end, from_position)
@@ -380,12 +378,12 @@ def measure_baseline(
             eval_start = max(first, from_position)
             for s in range(eval_start, pred_end, KLD_SLICE_ROWS):
                 e = min(s + KLD_SLICE_ROWS, pred_end)
-                sub_lp_cpu, sub_losses, sub_top1 = _slice_log_probs_losses_top1(logits, passage_tensor, first, s, e)
-                mm[s - from_position : e - from_position].copy_(sub_lp_cpu)
+                sub_lp, sub_losses, sub_top1 = _slice_log_probs_losses_top1(logits, passage_tensor, first, s, e)
+                mm[s - from_position : e - from_position].copy_(sub_lp)
                 all_losses.append(sub_losses)
                 eval_losses.append(sub_losses)
                 eval_top1.append(sub_top1)
-                del sub_lp_cpu
+                del sub_lp
 
             del logits
 
@@ -470,19 +468,18 @@ def evaluate_intervention(
         for first in range(0, len(tokens_list), config.prefill_chunk_size):
             chunk = passage_tensor[:, first : first + config.prefill_chunk_size]
             logits = forward_model(config, model, chunk, cache, interventions=interventions)[0]
-            _check_finite_logits(logits)
 
             pred_end = min(first + logits.shape[0], predictions)
             eval_start = max(first, from_position)
             for s in range(eval_start, pred_end, KLD_SLICE_ROWS):
                 e = min(s + KLD_SLICE_ROWS, pred_end)
-                sub_abl_lp_cpu, sub_losses, sub_top1 = _slice_log_probs_losses_top1(logits, passage_tensor, first, s, e)
-                base_d = mm[s - from_position : e - from_position].double()
-                abl_d = sub_abl_lp_cpu.double()
-                sub_kld = (base_d.exp() * (base_d - abl_d)).sum(dim=-1).clamp(min=0.0)
-                del base_d, abl_d, sub_abl_lp_cpu
+                sub_abl_lp, sub_losses, sub_top1 = _slice_log_probs_losses_top1(logits, passage_tensor, first, s, e)
+                base_lp = mm[s - from_position : e - from_position].to(sub_abl_lp.device)
+                sub_kld = (base_lp.exp() * (base_lp - sub_abl_lp)).sum(dim=-1)
+                del base_lp, sub_abl_lp
 
-                kld_parts.append(sub_kld)
+                # The exact KL is nonnegative. FP32 roundoff can make it slightly negative.
+                kld_parts.append(sub_kld.clamp_min(0.0).double().cpu())
                 abl_losses_parts.append(sub_losses)
                 abl_top1_parts.append(sub_top1)
 
