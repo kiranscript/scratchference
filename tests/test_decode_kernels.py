@@ -6,17 +6,20 @@ import math
 
 import pytest
 import torch
+from tolerances import DECODE_KERNEL_FP16_TOLERANCE as FP16
+from tolerances import DECODE_KERNEL_FP32_TOLERANCE as FP32
+from tolerances import DECODE_KERNEL_ROUNDED_TOLERANCE as EXACT
 
 from scratchference import decode_kernels, layer as layer_mod
 from scratchference.precision import rounded
 
 
-def _ref_rms_norm(x: torch.Tensor, eps: float, weight: torch.Tensor | None = None) -> torch.Tensor:
+def _plain_rms_norm(x: torch.Tensor, eps: float, weight: torch.Tensor | None = None) -> torch.Tensor:
     return torch.nn.functional.rms_norm(x, x.shape[-1:], weight, eps)
 
 
 @pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
-def test_decode_kernels_match_reference_and_fallback(device, monkeypatch):
+def test_decode_kernels_match_plain_pytorch_and_their_fallbacks(device, monkeypatch):
     gen = torch.Generator(device=device).manual_seed(42)
     h = 96
     x = torch.randn((1, 1, h), device=device, generator=gen)
@@ -36,22 +39,22 @@ def test_decode_kernels_match_reference_and_fallback(device, monkeypatch):
         monkeypatch.setattr(decode_kernels, "USE_KERNEL", override)
 
         got_rms = decode_kernels.rms_norm(x, 1e-5, w, round_dtype=torch.float16)
-        assert torch.allclose(got_rms, rounded(_ref_rms_norm(x, 1e-5, w), torch.float16), atol=1e-6, rtol=1e-6)
+        assert torch.allclose(got_rms, rounded(_plain_rms_norm(x, 1e-5, w), torch.float16), atol=EXACT, rtol=EXACT)
 
         got_rms_f16 = decode_kernels.rms_norm(x, 1e-5, w, out_dtype=torch.float16)
         assert got_rms_f16.dtype == torch.float16
-        assert torch.equal(got_rms_f16, _ref_rms_norm(x, 1e-5, w).to(torch.float16))
+        assert torch.equal(got_rms_f16, _plain_rms_norm(x, 1e-5, w).to(torch.float16))
 
         got_pair = decode_kernels.rms_norm_pair(x, m, 1e-5, out_dtype=torch.float16)
-        exp_pair = torch.cat([_ref_rms_norm(x, 1e-5), _ref_rms_norm(m, 1e-5)], dim=-1).to(torch.float16)
-        assert torch.allclose(got_pair.float(), exp_pair.float(), atol=1e-3, rtol=1e-3)
+        exp_pair = torch.cat([_plain_rms_norm(x, 1e-5), _plain_rms_norm(m, 1e-5)], dim=-1).to(torch.float16)
+        assert torch.allclose(got_pair.float(), exp_pair.float(), atol=FP16, rtol=FP16)
 
         got_mix = decode_kernels.message_gate_mix(x, m, fg)
         f, g = fg.chunk(2, dim=-1)
-        assert torch.allclose(got_mix, (1 - torch.tanh(f)) * x + torch.tanh(g) * m, atol=1e-5, rtol=1e-5)
+        assert torch.allclose(got_mix, (1 - torch.tanh(f)) * x + torch.tanh(g) * m, atol=FP32, rtol=FP32)
 
         got_clip = decode_kernels.scale_l2_clip(sc_x, 0.8, sc_s, round_dtype=torch.float16)
-        assert torch.allclose(got_clip, rounded(layer_mod.l2_clip(sc_x * sc_s, 0.8), torch.float16), atol=1e-6, rtol=1e-6)
+        assert torch.allclose(got_clip, rounded(layer_mod.l2_clip(sc_x * sc_s, 0.8), torch.float16), atol=EXACT, rtol=EXACT)
 
         buf_k = buf.clone()
         buf_ref = buf.clone()
@@ -64,8 +67,8 @@ def test_decode_kernels_match_reference_and_fallback(device, monkeypatch):
         )
         if device == "cuda" and override is None:
             assert got_conv is not None
-            assert torch.allclose(got_conv, exp_conv, atol=1e-5, rtol=1e-5)
-            assert torch.allclose(buf_k, buf_ref, atol=1e-6, rtol=1e-6)
+            assert torch.allclose(got_conv, exp_conv, atol=FP32, rtol=FP32)
+            assert torch.allclose(buf_k, buf_ref, atol=EXACT, rtol=EXACT)
         else:
             assert got_conv is None
 
@@ -73,12 +76,12 @@ def test_decode_kernels_match_reference_and_fallback(device, monkeypatch):
         exp_ars = layer_mod.attention_residuals(q, bs, x)
         if device == "cuda" and override is None:
             assert got_ars is not None
-            assert torch.allclose(got_ars, exp_ars, atol=1e-5, rtol=1e-5)
+            assert torch.allclose(got_ars, exp_ars, atol=FP32, rtol=FP32)
         else:
             assert got_ars is None
 
         got_sig = decode_kernels.sigmoid_mul(x, m, out_dtype=torch.float16)
-        assert torch.allclose(got_sig.float(), (x * torch.sigmoid(m)).to(torch.float16).float(), atol=1e-3, rtol=1e-3)
+        assert torch.allclose(got_sig.float(), (x * torch.sigmoid(m)).to(torch.float16).float(), atol=FP16, rtol=FP16)
 
         got_add = decode_kernels.add_rounded(x, m, torch.float16)
         assert torch.equal(got_add, rounded(x + m, torch.float16))
@@ -86,7 +89,7 @@ def test_decode_kernels_match_reference_and_fallback(device, monkeypatch):
         got_rmix = decode_kernels.route_mix(scores, chosen, 2.5)
         raw_mix = scores.gather(1, chosen)
         exp_rmix = raw_mix / (raw_mix.sum(-1, keepdim=True) + 1e-20) * 2.5
-        assert torch.allclose(got_rmix, exp_rmix, atol=1e-6, rtol=1e-6)
+        assert torch.allclose(got_rmix, exp_rmix, atol=EXACT, rtol=EXACT)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -96,15 +99,15 @@ def test_decode_kernels_compile_for_sm75():
 
     kerns = decode_kernels._load_kernels()
     cases = [
-        (kerns[0], {"x_ptr": "*fp32", "w_ptr": "*fp32", "out_ptr": "*fp16", "cols": "i32", "eps": "fp32"}, {"HAS_WEIGHT": True, "ROUND_FP16": True, "OUT_FP16": True, "BLOCK_C": 2048}, 4),
-        (kerns[1], {"x_ptr": "*fp32", "m_ptr": "*fp32", "out_ptr": "*fp16", "cols": "i32", "eps": "fp32"}, {"OUT_FP16": True, "BLOCK_C": 2048}, 4),
-        (kerns[2], {"x_ptr": "*fp32", "m_ptr": "*fp32", "fg_ptr": "*fp32", "out_ptr": "*fp32", "cols": "i32"}, {"BLOCK_C": 256}, 2),
-        (kerns[3], {"x_ptr": "*fp32", "s_ptr": "*fp32", "out_ptr": "*fp16", "cols": "i32", "scale_rows": "i32", "threshold": "fp32"}, {"HAS_SCALE": True, "ROUND_FP16": True, "OUT_FP16": True, "BLOCK_C": 128}, 2),
-        (kerns[4], {"x_ptr": "*fp32", "buf_ptr": "*fp32", "w_ptr": "*fp32", "out_ptr": "*fp32", "cols": "i32", "stride_wc": "i32", "stride_wt": "i32", "inv_scale": "fp32"}, {"TAPS": 4, "ROUND_FP16": True, "BLOCK_C": 256}, 2),
-        (kerns[5], {"q_ptr": "*fp32", "bs_ptr": "*fp32", "partial_ptr": "*fp32", "out_ptr": "*fp32", "n_block_states": "i32", "hidden": "i32", "eps": "fp32", "inv_sqrt_h": "fp32"}, {"N_QUERIES": 3, "N_POW2": 4, "MAX_S": 16, "BLOCK_H": 512}, 4),
-        (kerns[6], {"x_ptr": "*fp32", "gate_ptr": "*fp32", "out_ptr": "*fp16", "n": "i32"}, {"OUT_FP16": True, "BLOCK_C": 256}, 2),
-        (kerns[7], {"a_ptr": "*fp32", "b_ptr": "*fp32", "out_ptr": "*fp32", "n": "i32"}, {"ROUND_FP16": True, "BLOCK_C": 256}, 2),
-        (kerns[8], {"scores_ptr": "*fp32", "chosen_ptr": "*i64", "mix_ptr": "*fp32", "n_experts": "i32", "k": "i32", "route_scale": "fp32"}, {"BLOCK_K": 8}, 1),
+        (kerns.rms_norm, {"x_ptr": "*fp32", "w_ptr": "*fp32", "out_ptr": "*fp16", "cols": "i32", "eps": "fp32"}, {"HAS_WEIGHT": True, "ROUND_FP16": True, "OUT_FP16": True, "BLOCK_C": 2048}, 4),
+        (kerns.rms_norm_pair, {"x_ptr": "*fp32", "m_ptr": "*fp32", "out_ptr": "*fp16", "cols": "i32", "eps": "fp32"}, {"OUT_FP16": True, "BLOCK_C": 2048}, 4),
+        (kerns.message_gate_mix, {"x_ptr": "*fp32", "m_ptr": "*fp32", "fg_ptr": "*fp32", "out_ptr": "*fp32", "cols": "i32"}, {"BLOCK_C": 256}, 2),
+        (kerns.scale_l2_clip, {"x_ptr": "*fp32", "s_ptr": "*fp32", "out_ptr": "*fp16", "cols": "i32", "scale_rows": "i32", "threshold": "fp32"}, {"HAS_SCALE": True, "ROUND_FP16": True, "OUT_FP16": True, "BLOCK_C": 128}, 2),
+        (kerns.short_conv_1tok, {"x_ptr": "*fp32", "buf_ptr": "*fp32", "w_ptr": "*fp32", "out_ptr": "*fp32", "cols": "i32", "stride_wc": "i32", "stride_wt": "i32", "inv_scale": "fp32"}, {"TAPS": 4, "ROUND_FP16": True, "BLOCK_C": 256}, 2),
+        (kerns.attn_res_1tok, {"q_ptr": "*fp32", "bs_ptr": "*fp32", "partial_ptr": "*fp32", "out_ptr": "*fp32", "n_block_states": "i32", "hidden": "i32", "eps": "fp32", "inv_sqrt_h": "fp32"}, {"N_QUERIES": 3, "N_POW2": 4, "MAX_S": 16, "BLOCK_H": 512}, 4),
+        (kerns.sigmoid_mul, {"x_ptr": "*fp32", "gate_ptr": "*fp32", "out_ptr": "*fp16", "n": "i32"}, {"OUT_FP16": True, "BLOCK_C": 256}, 2),
+        (kerns.add_rounded, {"a_ptr": "*fp32", "b_ptr": "*fp32", "out_ptr": "*fp32", "n": "i32"}, {"ROUND_FP16": True, "BLOCK_C": 256}, 2),
+        (kerns.route_mix, {"scores_ptr": "*fp32", "chosen_ptr": "*i64", "mix_ptr": "*fp32", "n_experts": "i32", "k": "i32", "route_scale": "fp32"}, {"BLOCK_K": 8}, 1),
     ]
     for fn, sig, consts, nw in cases:
         ptx = triton.compile(

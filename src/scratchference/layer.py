@@ -377,15 +377,14 @@ def attention(
     names = ("wq_du", "wr_du", "attn_sink_proj", "gate_attn")
     projected = project_together(*(("wk_dv", "wv_dv", *names) if own_keys_values else names))
     q_raw, r_raw, sink_raw, gate_raw = (projected[name] for name in names)
-    if is_global:
-        q = decode_kernels.scale_l2_clip(
-            split_heads(q_raw), config.qk_l2_clip_threshold, weights["attn.q_l2_clip.scale"], round_dtype=compute
-        )
-        q = log_scale(config, q, positions).transpose(1, 2).to(compute)
-    else:
-        q = decode_kernels.scale_l2_clip(
-            split_heads(q_raw), config.qk_l2_clip_threshold, weights["attn.q_l2_clip.scale"], out_dtype=compute
-        ).transpose(1, 2)
+    def clipped(states: Tensor, threshold: float, scale: Tensor) -> Tensor:
+        """`states` scaled and L2-clipped, in the compute precision. A global layer then log-scales them in FP32."""
+        if not is_global:
+            return decode_kernels.scale_l2_clip(states, threshold, scale, out_dtype=compute)
+        rounded_states = decode_kernels.scale_l2_clip(states, threshold, scale, round_dtype=compute)
+        return log_scale(config, rounded_states, positions).to(compute)
+
+    q = clipped(split_heads(q_raw), config.qk_l2_clip_threshold, weights["attn.q_l2_clip.scale"]).transpose(1, 2)
     static = bucket_len is not None and entry is not None and shared_kv is None
     if shared_kv is not None:
         k, v = shared_kv
@@ -414,21 +413,11 @@ def attention(
     # The logits are in the compute precision until the softmax, so what is added to them in place is rounded to it.
     logits = grouped_matmul(q, k.transpose(2, 3))
     logits *= config.head_dim**-0.5
-    if is_global:
-        relative_states = decode_kernels.scale_l2_clip(
-            r_raw.view(batch, length, heads, config.d_rel),
-            config.rel_l2_clip_threshold,
-            weights["attn.rel_l2_clip.scale"],
-            round_dtype=compute,
-        )
-        relative_states = log_scale(config, relative_states, positions)
-    else:
-        relative_states = decode_kernels.scale_l2_clip(
-            r_raw.view(batch, length, heads, config.d_rel),
-            config.rel_l2_clip_threshold,
-            weights["attn.rel_l2_clip.scale"],
-            out_dtype=compute,
-        )
+    relative_states = clipped(
+        r_raw.view(batch, length, heads, config.d_rel),
+        config.rel_l2_clip_threshold,
+        weights["attn.rel_l2_clip.scale"],
+    )
     profile_bank = weights["attn.rel_logits_proj.proj"]
     if static:
         extent = profile_bank.shape[1]
@@ -443,7 +432,7 @@ def attention(
                 visible = distance <= positions[:, None]
             masks[is_global, keys, extent] = ~visible, relative_lookup(distance, extent)
         invisible, lookup = masks[is_global, keys, extent]
-        logits += relative_logits(profile_bank, relative_states, lookup=lookup)
+        logits += relative_logits(profile_bank, relative_states, lookup)
     else:
         # distance[query, key] is how many places the key lies behind the query in the sequence, as in the reference.
         # The queries are the last of the keys' tokens.
@@ -451,7 +440,8 @@ def attention(
         distance = places[-length:, None] - places[None, :]
         # No query here reaches keys before `near` within the relative extent, so their relative logits aren't computed.
         near = max(keys - length - profile_bank.shape[1] + 1, 0)
-        logits[..., near:] += relative_logits(profile_bank, relative_states, distance[:, near:])
+        lookup = relative_lookup(distance[:, near:], profile_bank.shape[1])
+        logits[..., near:] += relative_logits(profile_bank, relative_states, lookup)
         visible = distance >= 0
         if not is_global:
             visible &= distance < config.sliding_window_size
@@ -466,10 +456,8 @@ def attention(
 
     output = grouped_matmul(probabilities.to(compute), v).float()
     output = output.transpose(1, 2).reshape(batch, length, heads * config.head_dim)
-    wo_w = weights["attn.wo_ud.weight"]
-    if wo_w.dtype == compute:
-        return (decode_kernels.sigmoid_mul(output, gate_raw, out_dtype=compute) @ wo_w.T).float()
-    return linear(decode_kernels.sigmoid_mul(output, gate_raw), wo_w)
+    gated = decode_kernels.sigmoid_mul(output, gate_raw, out_dtype=compute)
+    return linear(gated, weights["attn.wo_ud.weight"])
 
 
 def grouped_matmul(per_query_head: Tensor, per_kv_head: Tensor) -> Tensor:
@@ -494,20 +482,15 @@ def relative_lookup(distance: Tensor, extent: int) -> tuple[Tensor, Tensor]:
     return distance.clamp(0, extent - 1), (distance < 0) | (distance >= extent)
 
 
-def relative_logits(
-    profile_bank: Tensor,
-    states: Tensor,
-    distance: Tensor | None = None,
-    lookup: tuple[Tensor, Tensor] | None = None,
-) -> Tensor:
+def relative_logits(profile_bank: Tensor, states: Tensor, lookup: tuple[Tensor, Tensor]) -> Tensor:
     """[batch, heads, queries, keys] logits from per-token relative states and a learned profile over distance.
 
-    They are zero outside the relative extent, the length of the `profile_bank` [d_rel, extent]. The result is in the
-    bank's dtype. `lookup` is `relative_lookup(distance, extent)`, for when it is already known.
+    `lookup` is `relative_lookup` of the distances and the relative extent, the length of the `profile_bank`
+    [d_rel, extent]. The logits are zero outside that extent. The result is in the bank's dtype.
     """
     profile = states.to(profile_bank.dtype) @ profile_bank  # [batch, queries, heads, extent]
     profile = profile.transpose(1, 2)
-    index, outside = relative_lookup(distance, profile.shape[-1]) if lookup is None else lookup
+    index, outside = lookup
     return profile.gather(-1, index.expand(*profile.shape[:2], -1, -1)).masked_fill_(outside, 0.0)
 
 

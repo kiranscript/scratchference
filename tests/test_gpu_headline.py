@@ -509,9 +509,9 @@ def test_headline_cli_quota_job_stages_and_cpu_rehearsal(checkpoint, monkeypatch
         "headline",
     ]
 
-    # Quota gate (0.5 h minimum) & GPU run writing docs/headline/report.json and docs/headline/index.html.
+    # Quota gate (1 h minimum) & GPU run writing docs/headline/report.json and docs/headline/index.html.
     low_kaggle = FakeKaggle(tmp_path / "kaggle_low", gpu_hours="0.49h", report={"status": "passed", "stages": []})
-    with pytest.raises(GPURunError, match="0.5 h"):
+    with pytest.raises(GPURunError, match="1.0 h"):
         start_gpu_run(Options(root=repo, kaggle=low_kaggle.command, poll_seconds=0, study="headline"))
 
     sample_hl = build_headline_data(
@@ -556,7 +556,7 @@ def test_headline_cli_quota_job_stages_and_cpu_rehearsal(checkpoint, monkeypatch
     )
     ok_kaggle = FakeKaggle(
         tmp_path / "kaggle_ok",
-        gpu_hours="0.50h",
+        gpu_hours="1.00h",
         report={"status": "passed", "stages": [], "headline": sample_hl},
     )
     results = start_gpu_run(Options(root=repo, kaggle=ok_kaggle.command, poll_seconds=0, study="headline"))

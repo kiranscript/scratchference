@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from tolerances import RMS_NORM_CUDA_MAX_RELATIVE_DIFF
 
 from scratchference.layer import rms_norm
 
@@ -21,7 +22,7 @@ def test_rms_norm_on_cuda_is_within_an_fp32_ulp_of_the_plain_formula():
     weight = torch.randn(2304).cuda()
     plain = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-6) * weight
 
-    assert (rms_norm(x, 1e-6, weight) - plain).abs().max() <= plain.abs().max() * 2**-22
+    assert (rms_norm(x, 1e-6, weight) - plain).abs().max() <= plain.abs().max() * RMS_NORM_CUDA_MAX_RELATIVE_DIFF
 
 
 @pytest.mark.parametrize("inference", [False, True], ids=["grad-mode", "inference-mode"])
@@ -32,7 +33,7 @@ def test_weights_that_share_an_input_load_back_to_back_so_that_one_matmul_needs_
 
     config = engine_config()
     with torch.inference_mode(inference):
-        layer = load_model(checkpoint, config).layers[config.loop_layer_index_start]  # it has the controllers too
+        layer = load_model(checkpoint, config).layers[config.loop_layer_index_start]  # it has message gates too
 
     for names in JOINED_WEIGHTS:
         parts = [layer.weights[name] for name in names]

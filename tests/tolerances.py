@@ -31,6 +31,15 @@ SAME_PRECISION_MAX_TIE_BREAKS = 5
 # tie-breaks. An embedding left unrounded moves the logits by 0.8.
 SAME_PRECISION_MODEL_MAX_ABS_DIFF = 0.2
 
+# The Triton decode kernels against plain PyTorch, as absolute and relative tolerance: where both round the result to
+# FP16, where they compute in FP32 and add up in different orders, and where the result is stored in FP16.
+DECODE_KERNEL_ROUNDED_TOLERANCE = 1e-6
+DECODE_KERNEL_FP32_TOLERANCE = 1e-5
+DECODE_KERNEL_FP16_TOLERANCE = 1e-3
+
+# `F.rms_norm` on CUDA against the formula written out, relative to the largest value: an FP32 step.
+RMS_NORM_CUDA_MAX_RELATIVE_DIFF = 2**-22
+
 # The GPU run's perplexity measurement on the tiny config against the reference's, FP32: max relative difference.
 PERPLEXITY_PARITY_MAX_RELATIVE_DIFF = 1e-4
 

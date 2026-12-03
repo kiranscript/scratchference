@@ -17,7 +17,8 @@ gate, residual adds, expert-output accumulation, and the logits.
 
 Casts follow the reference. An input is cast to a weight's dtype for its matmul and the result is upcast to FP32. States
 passed from one operation to the next are FP32 tensors, but where the reference casts one back to the compute precision,
-its values are `rounded` to it:
+its values are rounded to it. A state that only matmuls read after that is passed on in the compute precision. Rounded
+are:
 
 - the output of every norm that feeds attention or MoE, of the embedding's norm and of the final one;
 - queries and relative states after their L2 clip;

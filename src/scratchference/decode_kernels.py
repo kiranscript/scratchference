@@ -2,6 +2,7 @@
 
 import functools
 import math
+import types
 
 import torch
 import torch.nn.functional as F
@@ -253,16 +254,16 @@ def _load_kernels():
         mix = (vals / (tl.sum(vals, axis=0) + 1e-20)) * route_scale
         tl.store(mix_ptr + row * k + offs, mix, mask=mask)
 
-    return (
-        _rms_norm_kernel,
-        _rms_norm_pair_kernel,
-        _message_gate_mix_kernel,
-        _scale_l2_clip_kernel,
-        _short_conv_1tok_kernel,
-        _attn_res_1tok_kernel,
-        _sigmoid_mul_kernel,
-        _add_rounded_kernel,
-        _route_mix_kernel,
+    return types.SimpleNamespace(
+        rms_norm=_rms_norm_kernel,
+        rms_norm_pair=_rms_norm_pair_kernel,
+        message_gate_mix=_message_gate_mix_kernel,
+        scale_l2_clip=_scale_l2_clip_kernel,
+        short_conv_1tok=_short_conv_1tok_kernel,
+        attn_res_1tok=_attn_res_1tok_kernel,
+        sigmoid_mul=_sigmoid_mul_kernel,
+        add_rounded=_add_rounded_kernel,
+        route_mix=_route_mix_kernel,
     )
 
 
@@ -289,7 +290,7 @@ def rms_norm(
     ):
         import triton
 
-        kern = _load_kernels()[0]
+        kern = _load_kernels().rms_norm
         target_dtype = out_dtype if out_dtype is not None else torch.float32
         out = torch.empty_like(x, dtype=target_dtype)
         block_c = triton.next_power_of_2(cols)
@@ -332,7 +333,7 @@ def rms_norm_pair(x: Tensor, message: Tensor, eps: float, *, out_dtype: torch.dt
     ):
         import triton
 
-        kern = _load_kernels()[1]
+        kern = _load_kernels().rms_norm_pair
         out = torch.empty((*x.shape[:-1], 2 * cols), device=x.device, dtype=out_dtype)
         block_c = triton.next_power_of_2(cols)
         kern[(2,)](
@@ -371,7 +372,7 @@ def message_gate_mix(x: Tensor, message: Tensor, fg_logits: Tensor) -> Tensor:
     ):
         import triton
 
-        kern = _load_kernels()[2]
+        kern = _load_kernels().message_gate_mix
         out = torch.empty_like(x)
         kern[(rows, triton.cdiv(cols, 256))](x, message, fg_logits, out, cols, BLOCK_C=256, num_warps=2)
         return out
@@ -412,7 +413,7 @@ def scale_l2_clip(
     ):
         import triton
 
-        kern = _load_kernels()[3]
+        kern = _load_kernels().scale_l2_clip
         target_dtype = out_dtype if out_dtype is not None else torch.float32
         out = torch.empty_like(x, dtype=target_dtype)
         block_c = triton.next_power_of_2(cols)
@@ -467,7 +468,7 @@ def short_conv_1tok(
         return None
     import triton
 
-    kern = _load_kernels()[4]
+    kern = _load_kernels().short_conv_1tok
     out = torch.empty_like(x)
     kern[(triton.cdiv(channels, 256),)](
         x,
@@ -508,7 +509,7 @@ def attention_residuals_1tok(queries: Tensor, block_states: Tensor, partial: Ten
         return None
     import triton
 
-    kern = _load_kernels()[5]
+    kern = _load_kernels().attn_res_1tok
     out = torch.empty((1, 1, n_queries, hidden), device=queries.device, dtype=torch.float32)
     block_h = min(512, triton.next_power_of_2(hidden))
     n_pow2 = 1 if n_queries == 1 else 4
@@ -546,7 +547,7 @@ def sigmoid_mul(x: Tensor, gate: Tensor, *, out_dtype: torch.dtype | None = None
     ):
         import triton
 
-        kern = _load_kernels()[6]
+        kern = _load_kernels().sigmoid_mul
         out = torch.empty_like(x, dtype=target_dtype)
         kern[(triton.cdiv(n, 256),)](x, gate, out, n, OUT_FP16=target_dtype == torch.float16, BLOCK_C=256, num_warps=2)
         return out
@@ -570,7 +571,7 @@ def add_rounded(a: Tensor, b: Tensor, round_dtype: torch.dtype) -> Tensor:
     ):
         import triton
 
-        kern = _load_kernels()[7]
+        kern = _load_kernels().add_rounded
         out = torch.empty_like(a)
         kern[(triton.cdiv(n, 256),)](
             a, b, out, n, ROUND_FP16=round_dtype == torch.float16, BLOCK_C=256, num_warps=2
@@ -597,7 +598,7 @@ def route_mix(scores: Tensor, chosen: Tensor, route_scale: float) -> Tensor:
     ):
         import triton
 
-        kern = _load_kernels()[8]
+        kern = _load_kernels().route_mix
         out = torch.empty((rows, k), device=scores.device, dtype=torch.float32)
         kern[(rows,)](
             scores,

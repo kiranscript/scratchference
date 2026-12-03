@@ -31,7 +31,7 @@ STUDY_MINIMUM_GPU_HOURS: dict[str, float] = {
     "all": 4.0,
     "selfdraft": 1.0,
     "decode": 0.5,
-    "headline": 0.5,
+    "headline": 1.0,  # with layer parity and perplexity, about half an hour of stages
     "profile": 0.25,
 }
 DATASET_MINUTES = 15
