@@ -23,7 +23,7 @@ FP32_COMPARE_ROWS_PER_CHUNK = 16384
 
 def _fp32_unembed_diff(config: Config, model: Model, hidden_states: Tensor, logits: Tensor) -> dict[str, float | int]:
     """Compare compute-precision `logits` against a chunked FP32 projection on `hidden_states`."""
-    hidden = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps) * model.norm
+    hidden = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps, model.norm)
     hidden = rounded(hidden, model.layers[-1].compute_dtype)
     max_abs = 0.0
     sum_abs = 0.0

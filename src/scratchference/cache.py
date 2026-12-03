@@ -124,15 +124,23 @@ class LayerApplicationCache:
 
         Returns them preceded by the `taps - 1` tokens before them, zeros at the start of a sequence.
         """
+        buf = self.convolution_buffer(name, inputs, taps)
+        extended = torch.cat([buf, inputs], dim=1)
+        if taps > 1:
+            buf.copy_(extended[:, extended.shape[1] - (taps - 1) :])
+        return extended
+
+    def convolution_buffer(self, name: str, inputs: Tensor, taps: int) -> Tensor:
+        """The `taps - 1` inputs to a short convolution before the new ones, [batch, taps - 1, channels].
+
+        Zeros at the start of a sequence. Whoever convolves new `inputs` with it moves it on, in place.
+        """
         buf = self._convolution_inputs.get(name)
         shape = (inputs.shape[0], taps - 1, inputs.shape[2])
         if buf is None or buf.shape != shape:
             buf = inputs.new_zeros(*shape)
             self._convolution_inputs[name] = buf
-        extended = torch.cat([buf, inputs], dim=1)
-        if taps > 1:
-            buf.copy_(extended[:, extended.shape[1] - (taps - 1) :])
-        return extended
+        return buf
 
 
 def _write_ring(room: Tensor, x: Tensor, start_pos: int, width: int) -> None:

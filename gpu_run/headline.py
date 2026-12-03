@@ -668,10 +668,10 @@ def build_headline_data(
 
     goal_vs_prompt = (sf_decode >= nv_decode) if (sf_decode is not None and nv_decode is not None) else None
     goal_vs_bench = (sf_decode >= nv_tg32) if (sf_decode is not None and nv_tg32 is not None) else None
-    goal_met = (
-        bool(goal_vs_prompt)
-        if goal_vs_prompt is not None
-        else (bool(goal_vs_bench) if goal_vs_bench is not None else None)
+    # #33 names tg32. Pooled-vs-pooled stays in the summary as a milestone, but never decides the verdict.
+    goal_met = goal_vs_bench
+    goal_status = (
+        None if goal_met is None else "met" if goal_met else "partial" if goal_vs_prompt else "not met"
     )
 
     sf_prompts = [p for p in sf.get("prompts", []) if p.get("decode_tokens_per_second") is not None]
@@ -732,6 +732,7 @@ def build_headline_data(
             "goal_met_vs_nvfp4_prompt": goal_vs_prompt,
             "goal_met_vs_nvfp4_bench": goal_vs_bench,
             "goal_met": goal_met,
+            "goal_status": goal_status,
             "floor_10_tps_met": (sf_decode >= FLOOR_DECODE_TPS) if sf_decode is not None else None,
             "best_single_prompt": best_single_prompt,
             "code_size_lines": code_size["total_lines"],
@@ -811,6 +812,9 @@ def render_headline_html(report: dict) -> str:
     elif summary.get("goal_met"):
         verdict_label = "GOAL MET"
         verdict_cls = "badge pass"
+    elif summary.get("goal_status") == "partial":
+        verdict_label = "PARTIAL (pooled milestone met, tg32 not)"
+        verdict_cls = "badge pending"
     else:
         verdict_label = "NOT MET"
         verdict_cls = "badge fail"
@@ -1015,7 +1019,7 @@ def render_headline_html(report: dict) -> str:
   <div class="tiles">
     <div class="tile">
       <b><span class="{verdict_cls}">{verdict_label}</span></b>
-      <span>Spec #33 goal (≥ NVFP4 decode): {_fmt_num(sf_tps, '.2f')} vs {_fmt_num(nv_tps, '.2f')} tok/s prompt ({_fmt_num(ratio_p, '.2f', '×')}) · vs <code>tg32</code> {_fmt_num(nv_tg, '.2f')} ({_fmt_num(ratio_b, '.2f', '×')})</span>
+      <span>Spec #33 goal (pooled ≥ NVFP4 <code>tg32</code>): {_fmt_num(sf_tps, '.2f')} vs {_fmt_num(nv_tg, '.2f')} tok/s ({_fmt_num(ratio_b, '.2f', '×')}) · milestone, pooled vs pooled: {_fmt_num(nv_tps, '.2f')} tok/s ({_fmt_num(ratio_p, '.2f', '×')})</span>
     </div>
     <div class="tile">
       <b>{html.escape(best_str)}</b>

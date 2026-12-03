@@ -592,6 +592,9 @@ def test_headline_cli_quota_job_stages_and_cpu_rehearsal(checkpoint, monkeypatch
         "scratchference decode",
         "llama.cpp headline",
         "headline report",
+        # #42 wants parity and perplexity from the same session as the speeds.
+        "layer parity",
+        "perplexity",
     ]
     assert job.sizes == job_module.HEADLINE_REHEARSAL
     monkeypatch.setattr(
@@ -739,7 +742,7 @@ def test_headline_error_paths_non_finite_early_exit_and_sha256_mismatch(checkpoi
     assert "LD_LIBRARY_PATH" in env
 
 
-def test_committed_sample_pending_headline_docs_stay_in_sync():
+def test_committed_headline_docs_stay_in_sync():
     from pathlib import Path
 
     from gpu_run.headline import measure_code_size, render_headline_html
@@ -748,11 +751,12 @@ def test_committed_sample_pending_headline_docs_stay_in_sync():
     report_path = root / "docs" / "headline" / "report.json"
     html_path = root / "docs" / "headline" / "index.html"
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["headline"]["sample_pending"] is True
-    assert report["headline"]["code_size"] == measure_code_size(root / "src" / "scratchference")
     html_text = html_path.read_text(encoding="utf-8")
     assert html_text == render_headline_html(report)
-    assert "SAMPLE / PENDING" in html_text
+    # A recorded run keeps the code size it measured. Only the placeholder has to follow the working copy's.
+    if report["headline"]["sample_pending"]:
+        assert report["headline"]["code_size"] == measure_code_size(root / "src" / "scratchference")
+        assert "SAMPLE / PENDING" in html_text
 
 
 def test_run_scratchference_cli_entrypoint_on_tiny_config(checkpoint, monkeypatch, tmp_path):
@@ -953,3 +957,43 @@ def test_llamacpp_runner_keeps_polling_on_health_503_and_fails_on_500(tmp_path):
 
 
 
+
+
+@pytest.mark.parametrize(
+    "scratchference_tps, goal_met, status",
+    [(23.0, True, "met"), (20.0, False, "partial"), (17.0, False, "not met")],
+)
+def test_goal_is_decided_by_tg32_and_pooled_milestone_makes_it_partial(scratchference_tps, goal_met, status):
+    from gpu_run.headline import build_headline_data
+
+    def prompts(decode_tps):
+        return [
+            {
+                "prompt_tokens": 64,
+                "decode_seconds": 127 / decode_tps,
+                "new_tokens": 128,
+                "prefill_seconds": 1.0,
+                "token_ids": [1],
+            }
+        ]
+
+    engines = {
+        "scratchference_fp16": {"prompts": prompts(scratchference_tps)},
+        # Pooled NVFP4 decode is 18.4 tok/s, but its llama-bench tg32 is 22.8.
+        "llamacpp_nvfp4": {"prompts": prompts(18.4), "bench": {"tg": {"tokens_per_second": 22.8}}},
+    }
+    summary = build_headline_data(engines, {64: list(range(64))}, {"total_lines": 1})["summary"]
+
+    assert summary["goal_met"] is goal_met
+    assert summary["goal_status"] == status
+    assert summary["goal_met_vs_nvfp4_prompt"] is (scratchference_tps >= 18.4)
+
+
+def test_goal_is_unknown_without_a_tg32_measurement():
+    from gpu_run.headline import build_headline_data
+
+    prompt = [{"prompt_tokens": 64, "decode_seconds": 5.0, "new_tokens": 128, "prefill_seconds": 1.0, "token_ids": [1]}]
+    engines = {"scratchference_fp16": {"prompts": prompt}, "llamacpp_nvfp4": {"prompts": prompt}}
+    summary = build_headline_data(engines, {64: list(range(64))}, {"total_lines": 1})["summary"]
+
+    assert summary["goal_met"] is None and summary["goal_status"] is None

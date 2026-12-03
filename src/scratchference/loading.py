@@ -1,5 +1,6 @@
 """Maps the checkpoint's tensor names onto the engine's weights."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from os import PathLike
 
@@ -10,6 +11,14 @@ from torch import Tensor
 from scratchference.config import Config
 from scratchference.experts import Experts
 from scratchference.precision import COMPUTE_PRECISION_WEIGHTS
+
+# Weights that multiply the same input, loaded as rows of one tensor so that one matmul can compute them without a copy
+# (see `joined_rows`). The key and value projections lead: a loop layer with messages projects them from other inputs
+# and joins only the rest.
+JOINED_WEIGHTS = (
+    tuple(f"attn.{name}.weight" for name in ("wk_dv", "wv_dv", "wq_du", "wr_du", "attn_sink_proj", "gate_attn")),
+    *((f"controllers.{name}.forget_weight", f"controllers.{name}.gain_weight") for name in ("attn", "k", "v", "mlp")),
+)
 
 
 @dataclass(frozen=True)
@@ -118,8 +127,35 @@ def load_layer(
         if looped:
             message_queries = load_message_queries(file, index - config.loop_layer_index_start).to(device)
 
+    _join(weights)
     experts = Experts.take(packed, placement.compute_dtype)
     return PhysicalLayer(index, weights, experts, attn_query, mlp_query, message_queries)
+
+
+def _join(weights: dict[str, Tensor]) -> None:
+    """Move each group of `JOINED_WEIGHTS` into one tensor, leaving every name a view of its rows."""
+    for names in JOINED_WEIGHTS:
+        if all(name in weights for name in names):
+            parts = [weights[name] for name in names]
+            weights.update(zip(names, torch.cat(parts).split([len(part) for part in parts])))
+
+
+def joined_rows(parts: Sequence[Tensor]) -> Tensor | None:
+    """`parts` stacked along their rows, as a view, if their rows follow one another in the same memory."""
+    first = parts[0]
+    storage, end = first.untyped_storage().data_ptr(), first.storage_offset()
+    for part in parts:
+        if (
+            part.untyped_storage().data_ptr() != storage
+            or part.storage_offset() != end
+            or part.dtype != first.dtype
+            or part.shape[1:] != first.shape[1:]
+            or not part.is_contiguous()
+        ):
+            return None
+        end += part.numel()
+    # Not through the view's base: under `torch.inference_mode`, PyTorch doesn't record one.
+    return first.as_strided((sum(map(len, parts)), *first.shape[1:]), first.stride(), first.storage_offset())
 
 
 def load_message_queries(file: safe_open, loop_index: int) -> Tensor:

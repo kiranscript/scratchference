@@ -10,10 +10,9 @@ from torch import Tensor
 
 from scratchference.cache import Cache, _write_ring
 from scratchference.config import Config
-from scratchference.layer import attention_residual, block_states_after, forward_layer, loop_messages, rms_norm
+from scratchference.layer import attention_residual, block_states_after, forward_layer, loop_messages
 from scratchference.loading import Model, PhysicalLayer
-from scratchference.model import States, unembed
-from scratchference.precision import rounded
+from scratchference.model import States, embed, unembed
 
 
 def bucket_length(needed: int, max_context_length: int) -> int:
@@ -318,13 +317,12 @@ class CudaGraphDecoder:
             prod = self._segments[prod_idx]
             env[key] = seg.in_bufs[key] if prod.group != seg.group else prod.out_bufs[key]
 
-        eps = self.config.rms_norm_eps
         model, config = self.model, self.config
+        step_masks: dict = {}
         for op in seg.ops:
             kind = op[0]
             if kind == "embed":
-                embedded = rms_norm(model.embedding[self.token_buf].float(), eps) * model.embed_norm
-                embedded = rounded(embedded, model.layers[0].compute_dtype)
+                embedded = embed(config, model, self.token_buf)
                 state = (embedded, embedded.unsqueeze(-2)[..., :0, :])
                 env["state"] = state
                 if config.loop_layer_index_start == 0:
@@ -345,6 +343,7 @@ class CudaGraphDecoder:
                     cache,
                     check_positions=False,
                     bucket_len=bucket_len,
+                    step_masks=step_masks,
                 )
                 state = (output, block_states_after(config, layer.index, state[1], state[0]))
                 env["state"] = state

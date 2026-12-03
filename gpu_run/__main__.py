@@ -28,7 +28,7 @@ def summary(report: dict) -> str:
             above = len(parity["above_thresholds"])
             lines.append(f"not gated: no accepted thresholds apply ({above} measurements above the proposed ones)")
     return "\n".join(
-        lines + full_model_summary(report) + decode_summary(report) + headline_summary(report) + study_summary(report)
+        lines + full_model_summary(report) + decode_summary(report) + headline_summary(report) + profile_summary(report) + study_summary(report)
     )
 
 
@@ -107,7 +107,15 @@ def headline_summary(report: dict) -> list[str]:
     if not isinstance(hl, dict):
         return []
     s = hl.get("summary", {})
-    verdict = "PENDING" if hl.get("sample_pending") else ("GOAL MET" if s.get("goal_met") else "NOT MET")
+    verdict = (
+        "PENDING"
+        if hl.get("sample_pending")
+        else "GOAL MET"
+        if s.get("goal_met")
+        else "PARTIAL (pooled milestone met, tg32 not)"
+        if s.get("goal_status") == "partial"
+        else "NOT MET"
+    )
     lines = ["", f"headline ({verdict}, headline.html beside the report):"]
     for key in ("scratchference_fp16", "llamacpp_nvfp4", "llamacpp_iq4_nl"):
         eng = hl.get("engines", {}).get(key)
@@ -133,13 +141,27 @@ def headline_summary(report: dict) -> list[str]:
     return lines
 
 
+def profile_summary(report: dict) -> list[str]:
+    """What `--study profile` measured: node cost, MoE tiles/floors, dense shapes, interconnect."""
+    prof = report.get("profile")
+    if not isinstance(prof, dict):
+        return []
+    lines = ["", f"t4 profile ({', '.join(prof.get('environment', {}).get('gpus', []))}):"]
+    for name, m in prof.get("tiny_graph_nodes", {}).items():
+        lines.append(
+            f"  tiny {name}: wall {m.get('wall_ms')} ms, busy {m.get('gpu_busy_ms')} ms, "
+            f"{m.get('gpu_kernels')} kernels, {m.get('us_per_node_wall')} us/node"
+        )
+    return lines
+
+
 def study_summary(report: dict) -> list[str]:
     """What a study measured, or its name if it stopped before completing."""
     if "study" not in report:
         return []
     study = report["study"]
     if isinstance(study, str):
-        if (study == "decode" and "decode" in report) or (study == "headline" and "headline" in report):
+        if (study == "decode" and "decode" in report) or (study == "headline" and "headline" in report) or (study == "profile" and "profile" in report):
             return []
         return ["", f"study: {study}"]
     if study.get("name") == "selfdraft":
@@ -191,9 +213,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--study",
-        choices=["loop", "moe", "all", "selfdraft", "decode", "headline"],
+        choices=["loop", "moe", "all", "selfdraft", "decode", "headline", "profile"],
         default=None,
-        help="run a study or benchmark (loop, moe, all, selfdraft, decode, or headline) instead of the default job",
+        help="run a study or benchmark (loop, moe, all, selfdraft, decode, headline, or profile) instead of the default job",
     )
     return parser.parse_args(argv)
 

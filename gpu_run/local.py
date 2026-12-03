@@ -32,6 +32,7 @@ STUDY_MINIMUM_GPU_HOURS: dict[str, float] = {
     "selfdraft": 1.0,
     "decode": 0.5,
     "headline": 0.5,
+    "profile": 0.25,
 }
 DATASET_MINUTES = 15
 # How long the job may wait for a machine, on top of the time it may run.
@@ -42,7 +43,7 @@ FAILED_POLLS_ALLOWED = 10
 def _validate_study(study: str | None) -> None:
     if study is not None and study not in STUDY_MINIMUM_GPU_HOURS:
         raise ValueError(
-            f"study must be None, 'loop', 'moe', 'all', 'selfdraft', 'decode' or 'headline', not {study!r}"
+            f"study must be None, 'loop', 'moe', 'all', 'selfdraft', 'decode', 'headline' or 'profile', not {study!r}"
         )
 
 

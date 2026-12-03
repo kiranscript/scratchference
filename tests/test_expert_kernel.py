@@ -82,28 +82,33 @@ def test_e4m3_and_e2m1_decoders_and_sm75_ptx():
     from triton.backends.compiler import GPUTarget
 
     decode_e4m3, decode_e2m1, gemv_kernel = expert_kernel._load_kernels()
+    decode_e2m1_lut64, u64_kernel = expert_kernel._load_nvfp4_u64_kernel()
 
     @triton.jit
-    def decode_all(in_ptr, e4m3_out, e2m1_out):
+    def decode_all(in_ptr, e4m3_out, e2m1_out, lut_out):
         idx = tl.arange(0, 256)
         b = tl.load(in_ptr + idx)
         tl.store(e4m3_out + idx, decode_e4m3(b))
         tl.store(e2m1_out + idx, decode_e2m1(b & 0xF), mask=idx < 16)
+        tl.store(lut_out + idx, decode_e2m1_lut64((b & 0xF).to(tl.uint32)), mask=idx < 16)
 
     bytes_in = torch.arange(256, dtype=torch.uint8, device="cuda")
     e4m3_out = torch.empty(256, dtype=torch.float32, device="cuda")
     e2m1_out = torch.empty(16, dtype=torch.float32, device="cuda")
-    decode_all[(1,)](bytes_in, e4m3_out, e2m1_out)
+    lut_out = torch.empty(16, dtype=torch.float32, device="cuda")
+    decode_all[(1,)](bytes_in, e4m3_out, e2m1_out, lut_out)
 
     expected_e4m3 = bytes_in.view(torch.float8_e4m3fn).float()
     assert torch.equal(e4m3_out.isnan(), expected_e4m3.isnan())
     finite = ~expected_e4m3.isnan()
     assert torch.equal(e4m3_out[finite], expected_e4m3[finite])
-    assert torch.equal(e2m1_out, torch.tensor(E2M1_VALUES, device="cuda", dtype=torch.float32))
+    expected_e2m1 = torch.tensor(E2M1_VALUES, device="cuda", dtype=torch.float32)
+    assert torch.equal(e2m1_out, expected_e2m1)
+    assert torch.equal(lut_out, expected_e2m1)
 
     # Every variant used on T4 (sm_75) must compile without sm_80+/sm_89+ instructions.
     for is_nvfp4 in (True, False):
-        for fused_act in (False, True):
+        for epilogue_act, apply_mix in ((True, False), (False, True)):
             sig = {
                 "x_ptr": "*fp16",
                 "w_ptr": "*u8",
@@ -112,27 +117,89 @@ def test_e4m3_and_e2m1_decoders_and_sm75_ptx():
                 "denom_ptr": "*fp32" if is_nvfp4 else "*fp16",
                 "chosen_ptr": "*i64",
                 "mix_ptr": "*fp32",
-                "out_ptr": "*fp32" if fused_act else "*fp16",
+                "out_ptr": "*fp32" if apply_mix else "*fp16",
                 **{k: "i32" for k in ("rows", "cols", "cols_packed", "cols_scales")},
                 **{k: "i32" for k in ("stride_we", "stride_wr", "stride_se", "stride_sr", "stride_x_slot", "stride_out_slot")},
                 "gate_cap": "fp32",
                 "up_cap": "fp32",
             }
+            block_m, block_k, num_warps = expert_kernel.TILES["nvfp4_fallback" if is_nvfp4 else "mxfp8"]
             consts = {
                 "IS_NVFP4": is_nvfp4,
-                "FUSED_ACT": fused_act,
-                "APPLY_MIX": fused_act,
+                "EPILOGUE_ACT": epilogue_act,
+                "APPLY_MIX": apply_mix,
                 "ROUND_FP16": True,
-                "BLOCK_M": 16 if is_nvfp4 else 8,
-                "BLOCK_K": 128,
+                "BLOCK_M": block_m,
+                "BLOCK_K": block_k,
             }
             compiled = triton.compile(
                 triton.compiler.ASTSource(fn=gemv_kernel, signature=sig, constexprs=consts),
                 target=GPUTarget("cuda", 75, 32),
+                options={"num_warps": num_warps},
             )
             ptx = compiled.asm["ptx"]
             for forbidden in ("e4m3", "e5m2", "bf16", "mma.", "wgmma"):
                 assert forbidden not in ptx, f"sm_75 PTX contained {forbidden!r}"
+
+    for epilogue_act, apply_mix in ((True, False), (False, True)):
+        u64_sig = {
+            "x_u64_ptr": "*u64",
+            "w_u64_ptr": "*u64",
+            "s_ptr": "*u8",
+            "amax_ptr": "*fp32",
+            "denom_ptr": "*fp32",
+            "chosen_ptr": "*i64",
+            "mix_ptr": "*fp32",
+            "out_ptr": "*fp32" if apply_mix else "*fp16",
+            **{k: "i32" for k in ("rows", "cols_scales", "stride_we", "stride_wr", "stride_se", "stride_sr", "stride_x_slot_u64", "stride_out_slot")},
+            "gate_cap": "fp32",
+            "up_cap": "fp32",
+        }
+        block_m, block_k, num_warps = expert_kernel.TILES["nvfp4"]
+        compiled = triton.compile(
+            triton.compiler.ASTSource(
+                fn=u64_kernel,
+                signature=u64_sig,
+                constexprs={"EPILOGUE_ACT": epilogue_act, "APPLY_MIX": apply_mix, "BLOCK_M": block_m, "BLOCK_K": block_k},
+            ),
+            target=GPUTarget("cuda", 75, 32),
+            options={"num_warps": num_warps},
+        )
+        ptx = compiled.asm["ptx"]
+        for forbidden in ("e4m3", "e5m2", "bf16", "mma.", "wgmma"):
+            assert forbidden not in ptx, f"sm_75 u64 PTX contained {forbidden!r}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_the_u64_nvfp4_kernel_decodes_every_code_under_every_scale_byte_as_the_byte_kernel_does():
+    # Enough factors that a change in the order of the decode's products shows.
+    experts, codes, scale_bytes = 2048, 16, 256
+    _, _, byte_kernel = expert_kernel._load_kernels()
+    _, u64_kernel = expert_kernel._load_nvfp4_u64_kernel()
+    # Row r has scale byte r, and column c has code c.
+    pairs = torch.arange(codes, dtype=torch.uint8).view(-1, 2)
+    scales = torch.arange(scale_bytes, dtype=torch.uint8).view(1, -1, 1).repeat(experts, 1, 1)
+    weight = NVFP4Weight(
+        (pairs[:, 0] | pairs[:, 1] << 4).repeat(experts, scale_bytes, 1).cuda(),
+        scales.view(torch.float8_e4m3fn).cuda(),
+        (50 + 400 * torch.rand(experts, generator=torch.Generator().manual_seed(0))).cuda(),
+        torch.tensor([2688.0], device="cuda"),
+    )
+    # One slot per column, so that each output is one decoded weight, rounded.
+    one_hot = torch.eye(codes, dtype=torch.float16, device="cuda")
+    mix = torch.ones(codes, device="cuda")
+
+    def decoded(u64: object, expert: int) -> torch.Tensor:
+        out = torch.empty((codes, scale_bytes), dtype=torch.float16, device="cuda")
+        chosen = torch.full((codes,), expert, device="cuda")
+        expert_kernel._launch_gemv(
+            byte_kernel, u64, weight, one_hot, chosen, mix, out, 1.0, 1.0,
+            epilogue_act=False, apply_mix=False, round_fp16=True, stride_x=codes,
+        )
+        return out.view(torch.int16)
+
+    differing = sum(int((decoded(u64_kernel, e) != decoded(None, e)).sum()) for e in range(experts))
+    assert differing == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

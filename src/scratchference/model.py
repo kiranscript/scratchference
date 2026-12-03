@@ -7,6 +7,7 @@ from typing import NamedTuple
 import torch
 from torch import Tensor
 
+from scratchference import decode_kernels
 from scratchference.cache import Cache, check_limits
 from scratchference.config import Config
 from scratchference.interventions import Interventions, Probe
@@ -15,11 +16,10 @@ from scratchference.layer import (
     block_states_after,
     forward_layer,
     loop_messages,
-    rms_norm,
     softcap,
 )
 from scratchference.loading import Model, PhysicalLayer
-from scratchference.precision import linear, rounded
+from scratchference.precision import linear
 
 
 class NonFiniteLogitsError(FloatingPointError):
@@ -70,7 +70,6 @@ def forward_model(
         interventions.validate_for(config)
     if cache is not None and (flush := getattr(cache, "_flush_graph", None)) is not None:
         flush()
-    eps = config.rms_norm_eps
     past = 0 if cache is None else cache.length
     positions = torch.arange(past, past + token_ids.shape[1], device=token_ids.device)
     pass_kv: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
@@ -136,8 +135,7 @@ def forward_model(
     start, end = config.loop_layer_index_start, config.loop_layer_index_end
     prelude, loop, coda = model.layers[:start], model.layers[start:end], model.layers[end:]
 
-    embedded = rms_norm(model.embedding[token_ids.to(model.embedding.device)].float(), eps) * model.embed_norm
-    embedded = rounded(embedded, model.layers[0].compute_dtype)
+    embedded = embed(config, model, token_ids)
     no_block_states = embedded.unsqueeze(-2)[..., :0, :]
     after_prelude = apply(prelude, States(embedded, no_block_states))
     after_pass = apply(loop, after_prelude)
@@ -154,6 +152,14 @@ def forward_model(
     return unembed(config, model, hidden_states, return_finite=return_finite)
 
 
+def embed(config: Config, model: Model, token_ids: Tensor) -> Tensor:
+    """The first states [batch, sequence, hidden]: the tokens' embeddings, normed and rounded to the compute
+    precision.
+    """
+    raw = model.embedding[token_ids.to(model.embedding.device)].float()
+    return decode_kernels.rms_norm(raw, config.rms_norm_eps, model.embed_norm, round_dtype=model.layers[0].compute_dtype)
+
+
 def unembed(
     config: Config, model: Model, hidden_states: Tensor, return_finite: bool = False
 ) -> Tensor | tuple[Tensor, Tensor]:
@@ -163,9 +169,10 @@ def unembed(
     accumulation (matching the reference). Overflow becomes non-finite logits and is caught before the softcap. When
     `return_finite` is set, returns `(logits, finite)` so the caller can fold the check into its own host transfer.
     """
-    hidden_states = rms_norm(hidden_states.to(model.norm.device), config.rms_norm_eps) * model.norm
-    hidden_states = rounded(hidden_states, model.layers[-1].compute_dtype)
-    logits = linear(hidden_states, model.unembedding)
+    normed = decode_kernels.rms_norm(
+        hidden_states.to(model.norm.device), config.rms_norm_eps, model.norm, out_dtype=model.layers[-1].compute_dtype
+    )
+    logits = linear(normed, model.unembedding)
     finite = torch.isfinite(logits).all()
     capped = softcap(logits, config.final_logit_softcapping)
     if return_finite:

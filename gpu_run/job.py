@@ -69,7 +69,9 @@ REHEARSAL = Sizes(short_passage=64, long_passage=96, long_context_from=64, conte
 STUDY_REHEARSAL = Sizes(short_passage=6, long_passage=10, long_context_from=5)
 DECODE_REHEARSAL = Sizes(decode_prompts=(8, 16), decode_new_tokens=4)
 SELFDRAFT_REHEARSAL = Sizes(short_passage=12, long_passage=16, long_context_from=6)
-HEADLINE_REHEARSAL = Sizes(decode_prompts=(8, 16), decode_new_tokens=4)
+HEADLINE_REHEARSAL = Sizes(
+    decode_prompts=(8, 16), decode_new_tokens=4, short_passage=64, long_passage=96, long_context_from=64
+)
 
 
 class StageFailed(Exception):
@@ -195,9 +197,9 @@ class Job:
         sizes: Sizes | None = None,
         study: str | None = None,
     ):
-        if study not in (None, "loop", "moe", "all", "selfdraft", "decode", "headline"):
+        if study not in (None, "loop", "moe", "all", "selfdraft", "decode", "headline", "profile"):
             raise ValueError(
-                f"study must be None, 'loop', 'moe', 'all', 'selfdraft', 'decode' or 'headline', not {study!r}"
+                f"study must be None, 'loop', 'moe', 'all', 'selfdraft', 'decode', 'headline' or 'profile', not {study!r}"
             )
         self.scratch = scratch
         self.device = device
@@ -240,6 +242,11 @@ class Job:
         write_report(report, self.results)
 
     def stages(self) -> list[Stage]:
+        if self.study == "profile":
+            return [
+                ("preflights", self.preflights),
+                ("t4 profile", self.t4_profile),
+            ]
         if self.study == "decode":
             return [
                 ("preflights", self.preflights),
@@ -253,6 +260,9 @@ class Job:
                 ("scratchference decode", self.headline_scratchference),
                 ("llama.cpp headline", self.headline_llamacpp),
                 ("headline report", self.headline_report),
+                # After the report, so that a parity failure still leaves the speeds.
+                ("layer parity", self.layer_parity),
+                ("perplexity", self.perplexity),
             ]
         if self.study == "selfdraft":
             return [
@@ -329,6 +339,8 @@ class Job:
             required_gb = HEADLINE_REQUIRED_FREE_GB
         elif self.study in ("loop", "moe", "all"):
             required_gb = STUDY_REQUIRED_FREE_GB
+        elif self.study == "profile":
+            required_gb = 2
         else:
             required_gb = REQUIRED_FREE_GB
         if free_gb < required_gb:
@@ -477,6 +489,19 @@ class Job:
             f"decode {measured['decode_tokens_per_second']:.3g} tok/s; "
             f"step {step['wall_ms']:.1f} ms ({step['gpu_kernels']} kernels, "
             f"{step.get('host_launches', 0)} launches, {step['host_syncs']} syncs)",
+            flush=True,
+        )
+
+    def t4_profile(self, report: dict) -> None:
+        from bench.t4_profile import run_t4_profile
+
+        measured = run_t4_profile("cuda" if self.on_gpu else "cpu", quick=not self.on_gpu)
+        report["profile"] = measured
+        write_report(report, self.results)
+        tiny_cur = measured.get("tiny_graph_nodes", {}).get("current", {})
+        print(
+            f"t4 profile done: tiny_current={tiny_cur.get('wall_ms')} ms "
+            f"({tiny_cur.get('gpu_kernels')} kernels)",
             flush=True,
         )
 
@@ -1148,7 +1173,7 @@ def main() -> None:
     parser.add_argument("--device", choices=["cuda", "cpu"], required=True)
     parser.add_argument(
         "--study",
-        choices=["loop", "moe", "all", "selfdraft", "decode", "headline"],
+        choices=["loop", "moe", "all", "selfdraft", "decode", "headline", "profile"],
         default=None,
     )
     arguments = parser.parse_args()
