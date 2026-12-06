@@ -123,3 +123,42 @@ def test_use_kernel_true_requires_cuda(monkeypatch):
     monkeypatch.setattr(decode_kernels, "USE_KERNEL", True)
     with pytest.raises(RuntimeError, match="require CUDA"):
         decode_kernels.should_use_kernels(torch.zeros(4))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_decode_kernels_launch_on_tensor_cuda_device(monkeypatch):
+    device = torch.device("cuda", 1 if torch.cuda.device_count() >= 2 else 0)
+    if torch.cuda.device_count() >= 2:
+        torch.cuda.set_device(0)
+    h = 96
+    x = torch.randn((1, 1, h), device=device)
+    m = torch.randn((1, 1, h), device=device)
+    w = torch.randn((h,), device=device)
+    fg = torch.randn((1, 1, 2 * h), device=device)
+    bs = torch.randn((1, 1, 5, h), device=device)
+    q = torch.randn((3, h), device=device)
+    conv_w = torch.randn((h, 1, 4), device=device)
+    buf = torch.randn((1, 3, h), device=device)
+    sc_x = torch.randn((1, 1, 4, 24), device=device)
+    sc_s = torch.randn((4, 24), device=device)
+    scores = torch.sigmoid(torch.randn((1, 16), device=device))
+    chosen = torch.tensor([[0, 3, 7, 12]], device=device, dtype=torch.int64)
+
+    real_enter = torch.cuda.device.__enter__
+    entered: list[int] = []
+
+    def tracked_enter(self):
+        entered.append(self.idx)
+        return real_enter(self)
+
+    monkeypatch.setattr(torch.cuda.device, "__enter__", tracked_enter)
+    decode_kernels.rms_norm(x, 1e-5, w, out_dtype=torch.float16)
+    decode_kernels.rms_norm_pair(x, m, 1e-5, out_dtype=torch.float16)
+    decode_kernels.message_gate_mix(x, m, fg)
+    decode_kernels.scale_l2_clip(sc_x, 0.8, sc_s, out_dtype=torch.float16)
+    assert decode_kernels.short_conv_1tok(x, buf, conv_w, round_dtype=torch.float16) is not None
+    assert decode_kernels.attention_residuals_1tok(q, bs, x, layer_mod.ATTENTION_RESIDUAL_EPS) is not None
+    decode_kernels.sigmoid_mul(x, m, out_dtype=torch.float16)
+    decode_kernels.add_rounded(x, m, torch.float16)
+    decode_kernels.route_mix(scores, chosen, 2.5)
+    assert entered == [device.index] * 9

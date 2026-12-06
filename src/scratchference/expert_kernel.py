@@ -339,23 +339,52 @@ def _launch_gemv(
     amax = weight.amax if is_nvfp4 else x_in
     denom = weight.outer_scale_denominator if is_nvfp4 else x_in
 
-    if (
-        is_nvfp4
-        and round_fp16
-        and gemv_nvfp4_u64_kernel is not None
-        and cols % 16 == 0
-        and stride_x % 4 == 0
-        and w_u8.stride(0) % 8 == 0
-        and w_u8.stride(1) % 8 == 0
-        and x_in.data_ptr() % 8 == 0
-        and w_u8.data_ptr() % 8 == 0
-    ):
-        w_u64 = w_u8.view(torch.uint64)
-        x_u64 = x_in.view(torch.uint64)
-        BLOCK_M, BLOCK_K, num_warps = TILES["nvfp4"]
-        gemv_nvfp4_u64_kernel[(triton.cdiv(rows, BLOCK_M), chosen_1d.shape[0])](
-            x_u64,
-            w_u64,
+    with torch.cuda.device(x_in.device):
+        if (
+            is_nvfp4
+            and round_fp16
+            and gemv_nvfp4_u64_kernel is not None
+            and cols % 16 == 0
+            and stride_x % 4 == 0
+            and w_u8.stride(0) % 8 == 0
+            and w_u8.stride(1) % 8 == 0
+            and x_in.data_ptr() % 8 == 0
+            and w_u8.data_ptr() % 8 == 0
+        ):
+            w_u64 = w_u8.view(torch.uint64)
+            x_u64 = x_in.view(torch.uint64)
+            BLOCK_M, BLOCK_K, num_warps = TILES["nvfp4"]
+            gemv_nvfp4_u64_kernel[(triton.cdiv(rows, BLOCK_M), chosen_1d.shape[0])](
+                x_u64,
+                w_u64,
+                s_u8,
+                amax,
+                denom,
+                chosen_1d,
+                mix_1d,
+                out,
+                rows,
+                s_u8.shape[2],
+                w_u64.stride(0),
+                w_u64.stride(1),
+                s_u8.stride(0),
+                s_u8.stride(1),
+                stride_x // 4,
+                out.stride(0),
+                gate_cap,
+                up_cap,
+                EPILOGUE_ACT=epilogue_act,
+                APPLY_MIX=apply_mix,
+                BLOCK_M=BLOCK_M,
+                BLOCK_K=BLOCK_K,
+                num_warps=num_warps,
+            )
+            return
+
+        BLOCK_M, BLOCK_K, num_warps = TILES["nvfp4_fallback" if is_nvfp4 else "mxfp8"]
+        gemv_kernel[(triton.cdiv(rows, BLOCK_M), chosen_1d.shape[0])](
+            x_in,
+            w_u8,
             s_u8,
             amax,
             denom,
@@ -363,53 +392,25 @@ def _launch_gemv(
             mix_1d,
             out,
             rows,
+            cols,
+            cols_packed,
             s_u8.shape[2],
-            w_u64.stride(0),
-            w_u64.stride(1),
+            w_u8.stride(0),
+            w_u8.stride(1),
             s_u8.stride(0),
             s_u8.stride(1),
-            stride_x // 4,
+            stride_x,
             out.stride(0),
             gate_cap,
             up_cap,
+            IS_NVFP4=is_nvfp4,
             EPILOGUE_ACT=epilogue_act,
             APPLY_MIX=apply_mix,
+            ROUND_FP16=round_fp16,
             BLOCK_M=BLOCK_M,
             BLOCK_K=BLOCK_K,
             num_warps=num_warps,
         )
-        return
-
-    BLOCK_M, BLOCK_K, num_warps = TILES["nvfp4_fallback" if is_nvfp4 else "mxfp8"]
-    gemv_kernel[(triton.cdiv(rows, BLOCK_M), chosen_1d.shape[0])](
-        x_in,
-        w_u8,
-        s_u8,
-        amax,
-        denom,
-        chosen_1d,
-        mix_1d,
-        out,
-        rows,
-        cols,
-        cols_packed,
-        s_u8.shape[2],
-        w_u8.stride(0),
-        w_u8.stride(1),
-        s_u8.stride(0),
-        s_u8.stride(1),
-        stride_x,
-        out.stride(0),
-        gate_cap,
-        up_cap,
-        IS_NVFP4=is_nvfp4,
-        EPILOGUE_ACT=epilogue_act,
-        APPLY_MIX=apply_mix,
-        ROUND_FP16=round_fp16,
-        BLOCK_M=BLOCK_M,
-        BLOCK_K=BLOCK_K,
-        num_warps=num_warps,
-    )
 
 
 def fused_moe(

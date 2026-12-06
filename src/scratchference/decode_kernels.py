@@ -284,7 +284,7 @@ def rms_norm(
         and 0 < cols <= 4096
         and x.is_contiguous()
         and x.dtype == torch.float32
-        and (weight is None or (weight.is_contiguous() and weight.dtype == torch.float32))
+        and (weight is None or (weight.device == x.device and weight.is_contiguous() and weight.dtype == torch.float32))
         and round_dtype in (None, torch.float16, torch.float32)
         and out_dtype in (None, torch.float16, torch.float32)
     ):
@@ -294,18 +294,19 @@ def rms_norm(
         target_dtype = out_dtype if out_dtype is not None else torch.float32
         out = torch.empty_like(x, dtype=target_dtype)
         block_c = triton.next_power_of_2(cols)
-        kern[(rows,)](
-            x,
-            x if weight is None else weight,
-            out,
-            cols,
-            eps,
-            HAS_WEIGHT=weight is not None,
-            ROUND_FP16=round_dtype == torch.float16,
-            OUT_FP16=target_dtype == torch.float16,
-            BLOCK_C=block_c,
-            num_warps=2 if block_c <= 256 else 4,
-        )
+        with torch.cuda.device(x.device):
+            kern[(rows,)](
+                x,
+                x if weight is None else weight,
+                out,
+                cols,
+                eps,
+                HAS_WEIGHT=weight is not None,
+                ROUND_FP16=round_dtype == torch.float16,
+                OUT_FP16=target_dtype == torch.float16,
+                BLOCK_C=block_c,
+                num_warps=2 if block_c <= 256 else 4,
+            )
         return out
 
     out = F.rms_norm(x, x.shape[-1:], weight, eps)
@@ -325,6 +326,7 @@ def rms_norm_pair(x: Tensor, message: Tensor, eps: float, *, out_dtype: torch.dt
         and x.numel() == cols
         and message.numel() == cols
         and x.shape == message.shape
+        and message.device == x.device
         and x.is_contiguous()
         and message.is_contiguous()
         and x.dtype == torch.float32
@@ -336,16 +338,17 @@ def rms_norm_pair(x: Tensor, message: Tensor, eps: float, *, out_dtype: torch.dt
         kern = _load_kernels().rms_norm_pair
         out = torch.empty((*x.shape[:-1], 2 * cols), device=x.device, dtype=out_dtype)
         block_c = triton.next_power_of_2(cols)
-        kern[(2,)](
-            x,
-            message,
-            out,
-            cols,
-            eps,
-            OUT_FP16=out_dtype == torch.float16,
-            BLOCK_C=block_c,
-            num_warps=2 if block_c <= 256 else 4,
-        )
+        with torch.cuda.device(x.device):
+            kern[(2,)](
+                x,
+                message,
+                out,
+                cols,
+                eps,
+                OUT_FP16=out_dtype == torch.float16,
+                BLOCK_C=block_c,
+                num_warps=2 if block_c <= 256 else 4,
+            )
         return out
 
     return torch.cat(
@@ -363,6 +366,8 @@ def message_gate_mix(x: Tensor, message: Tensor, fg_logits: Tensor) -> Tensor:
         and cols > 0
         and x.shape == message.shape
         and fg_logits.shape == (*x.shape[:-1], 2 * cols)
+        and message.device == x.device
+        and fg_logits.device == x.device
         and x.is_contiguous()
         and message.is_contiguous()
         and fg_logits.is_contiguous()
@@ -374,7 +379,8 @@ def message_gate_mix(x: Tensor, message: Tensor, fg_logits: Tensor) -> Tensor:
 
         kern = _load_kernels().message_gate_mix
         out = torch.empty_like(x)
-        kern[(rows, triton.cdiv(cols, 256))](x, message, fg_logits, out, cols, BLOCK_C=256, num_warps=2)
+        with torch.cuda.device(x.device):
+            kern[(rows, triton.cdiv(cols, 256))](x, message, fg_logits, out, cols, BLOCK_C=256, num_warps=2)
         return out
 
     forget, gain = fg_logits.chunk(2, dim=-1)
@@ -401,7 +407,8 @@ def scale_l2_clip(
         and (
             scale is None
             or (
-                scale.is_contiguous()
+                scale.device == x.device
+                and scale.is_contiguous()
                 and scale.dtype == torch.float32
                 and scale.shape[-1] == cols
                 and scale.numel() >= cols
@@ -418,19 +425,20 @@ def scale_l2_clip(
         out = torch.empty_like(x, dtype=target_dtype)
         block_c = triton.next_power_of_2(cols)
         scale_rows = 1 if scale is None else scale.numel() // cols
-        kern[(rows,)](
-            x,
-            x if scale is None else scale,
-            out,
-            cols,
-            scale_rows,
-            threshold,
-            HAS_SCALE=scale is not None,
-            ROUND_FP16=round_dtype == torch.float16,
-            OUT_FP16=target_dtype == torch.float16,
-            BLOCK_C=block_c,
-            num_warps=2 if block_c <= 256 else 4,
-        )
+        with torch.cuda.device(x.device):
+            kern[(rows,)](
+                x,
+                x if scale is None else scale,
+                out,
+                cols,
+                scale_rows,
+                threshold,
+                HAS_SCALE=scale is not None,
+                ROUND_FP16=round_dtype == torch.float16,
+                OUT_FP16=target_dtype == torch.float16,
+                BLOCK_C=block_c,
+                num_warps=2 if block_c <= 256 else 4,
+            )
         return out
 
     v = x if scale is None else x * scale
@@ -455,6 +463,8 @@ def short_conv_1tok(
     if (
         buf is None
         or not should_use_kernels(x)
+        or buf.device != x.device
+        or weight.device != x.device
         or not x.is_contiguous()
         or not buf.is_contiguous()
         or x.dtype != torch.float32
@@ -470,20 +480,21 @@ def short_conv_1tok(
 
     kern = _load_kernels().short_conv_1tok
     out = torch.empty_like(x)
-    kern[(triton.cdiv(channels, 256),)](
-        x,
-        buf,
-        weight,
-        out,
-        channels,
-        weight.stride(0),
-        weight.stride(2),
-        1.0 / math.sqrt(taps + 1),
-        TAPS=taps,
-        ROUND_FP16=round_dtype == torch.float16,
-        BLOCK_C=256,
-        num_warps=2,
-    )
+    with torch.cuda.device(x.device):
+        kern[(triton.cdiv(channels, 256),)](
+            x,
+            buf,
+            weight,
+            out,
+            channels,
+            weight.stride(0),
+            weight.stride(2),
+            1.0 / math.sqrt(taps + 1),
+            TAPS=taps,
+            ROUND_FP16=round_dtype == torch.float16,
+            BLOCK_C=256,
+            num_warps=2,
+        )
     return out
 
 
@@ -492,6 +503,8 @@ def attention_residuals_1tok(queries: Tensor, block_states: Tensor, partial: Ten
     n_queries, hidden = queries.shape
     if (
         not should_use_kernels(queries)
+        or block_states.device != queries.device
+        or partial.device != queries.device
         or not queries.is_contiguous()
         or not block_states.is_contiguous()
         or not partial.is_contiguous()
@@ -513,21 +526,22 @@ def attention_residuals_1tok(queries: Tensor, block_states: Tensor, partial: Ten
     out = torch.empty((1, 1, n_queries, hidden), device=queries.device, dtype=torch.float32)
     block_h = min(512, triton.next_power_of_2(hidden))
     n_pow2 = 1 if n_queries == 1 else 4
-    kern[(1,)](
-        queries,
-        block_states,
-        partial,
-        out,
-        block_states.shape[2],
-        hidden,
-        eps,
-        1.0 / math.sqrt(hidden),
-        N_QUERIES=n_queries,
-        N_POW2=n_pow2,
-        MAX_S=16,
-        BLOCK_H=block_h,
-        num_warps=2 if block_h <= 128 else 4,
-    )
+    with torch.cuda.device(queries.device):
+        kern[(1,)](
+            queries,
+            block_states,
+            partial,
+            out,
+            block_states.shape[2],
+            hidden,
+            eps,
+            1.0 / math.sqrt(hidden),
+            N_QUERIES=n_queries,
+            N_POW2=n_pow2,
+            MAX_S=16,
+            BLOCK_H=block_h,
+            num_warps=2 if block_h <= 128 else 4,
+        )
     return out
 
 
@@ -539,6 +553,7 @@ def sigmoid_mul(x: Tensor, gate: Tensor, *, out_dtype: torch.dtype | None = None
         should_use_kernels(x)
         and n > 0
         and x.shape == gate.shape
+        and gate.device == x.device
         and x.is_contiguous()
         and gate.is_contiguous()
         and x.dtype == torch.float32
@@ -549,7 +564,8 @@ def sigmoid_mul(x: Tensor, gate: Tensor, *, out_dtype: torch.dtype | None = None
 
         kern = _load_kernels().sigmoid_mul
         out = torch.empty_like(x, dtype=target_dtype)
-        kern[(triton.cdiv(n, 256),)](x, gate, out, n, OUT_FP16=target_dtype == torch.float16, BLOCK_C=256, num_warps=2)
+        with torch.cuda.device(x.device):
+            kern[(triton.cdiv(n, 256),)](x, gate, out, n, OUT_FP16=target_dtype == torch.float16, BLOCK_C=256, num_warps=2)
         return out
 
     y = x * torch.sigmoid(gate)
@@ -563,6 +579,7 @@ def add_rounded(a: Tensor, b: Tensor, round_dtype: torch.dtype) -> Tensor:
         should_use_kernels(a)
         and n > 0
         and a.shape == b.shape
+        and b.device == a.device
         and a.is_contiguous()
         and b.is_contiguous()
         and a.dtype == torch.float32
@@ -573,9 +590,10 @@ def add_rounded(a: Tensor, b: Tensor, round_dtype: torch.dtype) -> Tensor:
 
         kern = _load_kernels().add_rounded
         out = torch.empty_like(a)
-        kern[(triton.cdiv(n, 256),)](
-            a, b, out, n, ROUND_FP16=round_dtype == torch.float16, BLOCK_C=256, num_warps=2
-        )
+        with torch.cuda.device(a.device):
+            kern[(triton.cdiv(n, 256),)](
+                a, b, out, n, ROUND_FP16=round_dtype == torch.float16, BLOCK_C=256, num_warps=2
+            )
         return out
 
     return rounded(a + b, round_dtype)
@@ -591,6 +609,7 @@ def route_mix(scores: Tensor, chosen: Tensor, route_scale: float) -> Tensor:
         and 0 < k <= 64
         and scores.ndim == 2
         and scores.shape[0] == rows
+        and chosen.device == scores.device
         and scores.is_contiguous()
         and chosen.is_contiguous()
         and scores.dtype == torch.float32
@@ -600,16 +619,17 @@ def route_mix(scores: Tensor, chosen: Tensor, route_scale: float) -> Tensor:
 
         kern = _load_kernels().route_mix
         out = torch.empty((rows, k), device=scores.device, dtype=torch.float32)
-        kern[(rows,)](
-            scores,
-            chosen,
-            out,
-            n_experts,
-            k,
-            route_scale,
-            BLOCK_K=triton.next_power_of_2(k),
-            num_warps=1,
-        )
+        with torch.cuda.device(scores.device):
+            kern[(rows,)](
+                scores,
+                chosen,
+                out,
+                n_experts,
+                k,
+                route_scale,
+                BLOCK_K=triton.next_power_of_2(k),
+                num_warps=1,
+            )
         return out
 
     mix = scores.gather(1, chosen)

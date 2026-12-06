@@ -421,3 +421,23 @@ def test_moe_falls_back_to_pytorch_on_kernel_failure_and_remembers_it(monkeypatc
             layer_mod.moe(cfg, layer, x)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
+def test_fused_moe_launches_on_tensor_cuda_device(fmt, monkeypatch):
+    experts = _make_nvfp4_experts(6, 32, 32, torch.float16, seed=7) if fmt == "nvfp4" else _make_mxfp8_experts(6, 32, 32, torch.float32, seed=7)
+    x = torch.randn(1, 32, device="cuda")
+    chosen = torch.tensor([[0, 2, 5]], device="cuda", dtype=torch.int64)
+    mix = torch.tensor([[0.5, 0.3, 0.2]], device="cuda")
+
+    real_enter = torch.cuda.device.__enter__
+    entered: list[int] = []
+
+    def tracked_enter(self):
+        entered.append(self.idx)
+        return real_enter(self)
+
+    monkeypatch.setattr(torch.cuda.device, "__enter__", tracked_enter)
+    expert_kernel.fused_moe(experts, x, chosen, mix, 7.0, 7.0)
+    assert entered == [0, 0]
+
+

@@ -160,6 +160,7 @@ class CudaGraphDecoder:
         self._streams: dict[torch.device, torch.cuda.Stream] = {}
         self._pools: dict[torch.device, object] = {}
         self._pos_bufs: dict[torch.device, Tensor] = {}
+        self._cross_events: dict[tuple[torch.device, torch.device], torch.cuda.Event] = {}
         for dev in {seg.device for seg in self._segments}:
             with torch.cuda.device(dev):
                 self._streams[dev] = torch.cuda.Stream(device=dev)
@@ -321,7 +322,8 @@ class CudaGraphDecoder:
         self._bind_cache(cache, bucket_len)
         graphs = self._buckets.get(bucket_len) or self._record_capture(bucket_len, pos_val, token_id)
 
-        self.token_buf.fill_(token_id)
+        with torch.cuda.device(self.token_buf.device):
+            self.token_buf.fill_(token_id)
         for dev, buf in self._pos_bufs.items():
             with torch.cuda.device(dev):
                 buf.fill_(pos_val)
@@ -337,17 +339,28 @@ class CudaGraphDecoder:
         self._loaded_length = cache.length
         return self._segments[-1].out_bufs["output"]  # type: ignore[return-value]
 
-    def _copy_cross_group_inputs(self, seg: _Segment) -> None:
+    def _copy_cross_group_inputs(self, seg: _Segment, *, sync_streams: bool = True) -> None:
         for key, prod_idx in seg.sources.items():
             prod = self._segments[prod_idx]
             if prod.device == seg.device:
                 continue
-            src = prod.out_bufs[key]
-            dst = seg.in_bufs.get(key)
-            if dst is None:
-                seg.in_bufs[key] = tuple(t.to(seg.device).detach().clone() for t in src)
-            else:
-                _copy_tuple(dst, src)
+            # Ensure producer replay finishes on `prod.device` before consumer copies on `seg.device`.
+            if sync_streams:
+                with torch.cuda.device(prod.device):
+                    event = self._cross_events.get((prod.device, seg.device))
+                    if event is None:
+                        event = torch.cuda.Event()
+                        self._cross_events[(prod.device, seg.device)] = event
+                    event.record(torch.cuda.current_stream(prod.device))
+            with torch.cuda.device(seg.device):
+                if sync_streams:
+                    torch.cuda.current_stream(seg.device).wait_event(event)
+                src = prod.out_bufs[key]
+                dst = seg.in_bufs.get(key)
+                if dst is None:
+                    seg.in_bufs[key] = tuple(t.to(seg.device).detach().clone() for t in src)
+                else:
+                    _copy_tuple(dst, src)
 
     def _run_segment(self, seg: _Segment, cache: Cache, pos_buf: Tensor, bucket_len: int) -> None:
         env: dict[str, tuple[Tensor, ...]] = {}
@@ -453,7 +466,7 @@ class CudaGraphDecoder:
                     if prod_dev != seg.device:
                         stream.wait_stream(self._streams[prod_dev])
                 with torch.cuda.stream(stream):
-                    self._copy_cross_group_inputs(seg)
+                    self._copy_cross_group_inputs(seg, sync_streams=False)
                     self._run_segment(seg, cache, self._pos_bufs[seg.device], bucket_len)
         for dev, stream in self._streams.items():
             with torch.cuda.device(dev):
@@ -467,7 +480,7 @@ class CudaGraphDecoder:
 
         graphs: list[torch.cuda.CUDAGraph] = []
         for seg in self._segments:
-            self._copy_cross_group_inputs(seg)
+            self._copy_cross_group_inputs(seg, sync_streams=False)
             graph = torch.cuda.CUDAGraph()
             with (
                 torch.cuda.device(seg.device),
