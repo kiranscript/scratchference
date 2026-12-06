@@ -27,7 +27,9 @@ def summary(report: dict) -> str:
         else:
             above = len(parity["above_thresholds"])
             lines.append(f"not gated: no accepted thresholds apply ({above} measurements above the proposed ones)")
-    return "\n".join(lines + full_model_summary(report) + study_summary(report))
+    return "\n".join(
+        lines + full_model_summary(report) + decode_summary(report) + headline_summary(report) + profile_summary(report) + study_summary(report)
+    )
 
 
 def full_model_summary(report: dict) -> list[str]:
@@ -43,6 +45,12 @@ def full_model_summary(report: dict) -> list[str]:
                     f"perplexity, {passage}: {measured['perplexity']:.5g} over {measured['predicted_tokens']} "
                     f"predictions from position {measured['from_position']}"
                 )
+                diff = measured.get("unembedding_fp32_diff")
+                if diff is not None:
+                    lines.append(
+                        f"  unembed vs FP32 ({passage}): max_abs {diff['max_abs_difference']:.4g}, "
+                        f"mean_abs {diff['mean_abs_difference']:.4g}, top1 {diff['top1_agreement']:.3f}"
+                    )
         if "gated" in perplexity:
             lines.append("within the accepted thresholds" if perplexity["gated"] else "not gated")
             lines += [f"above a proposed threshold: {above}" for above in perplexity["above_thresholds"]]
@@ -67,13 +75,105 @@ def full_model_summary(report: dict) -> list[str]:
     return lines
 
 
+def decode_summary(report: dict) -> list[str]:
+    """What `--study decode` measured: prompt speeds, peak memory, and single-step counts."""
+    decode = report.get("decode")
+    if not isinstance(decode, dict):
+        return []
+    lines = ["", f"decode ({decode.get('device')}, {decode.get('compute_dtype')}):"]
+    for entry in decode.get("prompts", []):
+        mem = ""
+        if entry.get("gpu_memory"):
+            peaks = "/".join(f"{gpu['allocated_peak']}({gpu['reserved_peak']})" for gpu in entry["gpu_memory"])
+            mem = f", peak GiB {peaks}"
+        lines.append(
+            f"  prompt {entry['prompt_tokens']} -> {entry['new_tokens']} new: "
+            f"prefill {entry['prefill_tokens_per_second']:.3g} tok/s, "
+            f"decode {entry['decode_tokens_per_second']:.3g} tok/s{mem}"
+        )
+    step = decode.get("step_profile")
+    if step:
+        lines.append(
+            f"  one step: wall {step['wall_ms']:.1f} ms, GPU busy {step['gpu_busy_ms']:.1f} ms, "
+            f"{step['gpu_kernels']} kernels, {step.get('host_launches', 0)} launches, "
+            f"{step['host_syncs']} syncs, {step['d2h_reads']} D2H"
+        )
+    return lines
+
+
+def headline_summary(report: dict) -> list[str]:
+    """What `--study headline` measured: scratchference vs llama.cpp NVFP4/IQ4_NL on identical token ids."""
+    hl = report.get("headline")
+    if not isinstance(hl, dict):
+        return []
+    s = hl.get("summary", {})
+    verdict = (
+        "PENDING"
+        if hl.get("sample_pending")
+        else "GOAL MET"
+        if s.get("goal_met")
+        else "PARTIAL (pooled milestone met, tg32 not)"
+        if s.get("goal_status") == "partial"
+        else "NOT MET"
+    )
+    lines = ["", f"headline ({verdict}, headline.html beside the report):"]
+    for key in ("scratchference_fp16", "llamacpp_nvfp4", "llamacpp_iq4_nl"):
+        eng = hl.get("engines", {}).get(key)
+        if not eng:
+            continue
+        tps = eng.get("decode_tokens_per_second")
+        tps_str = f"{tps:.2f} tok/s" if tps is not None else "—"
+        bench = eng.get("bench") or {}
+        bench_str = (
+            f" (bench pp128 {bench['pp']['tokens_per_second']:.1f}, tg32 {bench['tg']['tokens_per_second']:.2f})"
+            if bench.get("pp") and bench.get("tg")
+            else ""
+        )
+        lines.append(f"  {eng.get('label', key)}: pooled decode {tps_str}{bench_str}")
+    best = s.get("best_single_prompt")
+    if best:
+        lines.append(
+            f"  best single prompt: {best['prompt_tokens']} tokens -> "
+            f"scratchference {best['scratchference_decode_tps']:.2f} tok/s"
+        )
+    if s.get("code_size_lines") is not None:
+        lines.append(f"  code size: {s['code_size_lines']} lines (src/scratchference/*.py)")
+    return lines
+
+
+def profile_summary(report: dict) -> list[str]:
+    """What `--study profile` measured: node cost, MoE tiles/floors, dense shapes, interconnect."""
+    prof = report.get("profile")
+    if not isinstance(prof, dict):
+        return []
+    lines = ["", f"t4 profile ({', '.join(prof.get('environment', {}).get('gpus', []))}):"]
+    for name, m in prof.get("tiny_graph_nodes", {}).items():
+        lines.append(
+            f"  tiny {name}: wall {m.get('wall_ms')} ms, busy {m.get('gpu_busy_ms')} ms, "
+            f"{m.get('gpu_kernels')} kernels, {m.get('us_per_node_wall')} us/node"
+        )
+    return lines
+
+
 def study_summary(report: dict) -> list[str]:
-    """What a Spec #25 study measured, or its name if it stopped before baseline."""
+    """What a study measured, or its name if it stopped before completing."""
     if "study" not in report:
         return []
     study = report["study"]
     if isinstance(study, str):
+        if (study == "decode" and "decode" in report) or (study == "headline" and "headline" in report) or (study == "profile" and "profile" in report):
+            return []
         return ["", f"study: {study}"]
+    if study.get("name") == "selfdraft":
+        lines = ["", "study: selfdraft (summary.md and self_draft.html beside the report)"]
+        rec = study.get("recommendation", {})
+        if rec:
+            lines.append(f"recommendation: {rec.get('decision', 'pending')} ({rec.get('rationale', '')})")
+        for name, entry in study.get("passages", {}).items():
+            d1 = entry["drafts"]["1"]["agreement_rate"]
+            d2 = entry["drafts"]["2"]["agreement_rate"]
+            lines.append(f"  {name}: 1-pass agree={d1:.3f}, 2-pass agree={d2:.3f}")
+        return lines
     lines = ["", f"study: {study.get('name')} (summary.md beside the report)"]
     baseline = study.get("baseline", {})
     if baseline:
@@ -113,9 +213,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--study",
-        choices=["loop", "moe", "all"],
+        choices=["loop", "moe", "all", "selfdraft", "decode", "headline", "profile"],
         default=None,
-        help="run the Spec #25 ablation & routing study (loop, moe, or all) instead of the default validation job",
+        help="run a study or benchmark (loop, moe, all, selfdraft, decode, headline, or profile) instead of the default job",
     )
     return parser.parse_args(argv)
 

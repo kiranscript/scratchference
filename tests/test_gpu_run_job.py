@@ -205,6 +205,9 @@ def test_the_stages_after_layer_parity_record_perplexities_memory_transcript_and
 
     report = json.loads((tmp_path / "results.json").read_text())
     assert report["perplexity"]["short"]["predicted_tokens"] == 9
+    assert report["perplexity"]["short"]["unembedding_fp32_diff"]["tokens"] == 10
+    assert report["perplexity"]["short"]["unembedding_fp32_diff"]["top1_agreement"] == 1.0
+    assert "unembedding_fp32_diff" not in report["perplexity"]["long_context"]
     assert report["perplexity"]["long_context"]["predicted_tokens"] == 5
     assert report["context_cap"]["tokens"] == 24
     assert [entry["new_tokens"] <= 3 for entry in report["transcript"]] == [True] * 6

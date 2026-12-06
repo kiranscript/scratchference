@@ -31,6 +31,15 @@ SAME_PRECISION_MAX_TIE_BREAKS = 5
 # tie-breaks. An embedding left unrounded moves the logits by 0.8.
 SAME_PRECISION_MODEL_MAX_ABS_DIFF = 0.2
 
+# The Triton decode kernels against plain PyTorch, as absolute and relative tolerance: where both round the result to
+# FP16, where they compute in FP32 and add up in different orders, and where the result is stored in FP16.
+DECODE_KERNEL_ROUNDED_TOLERANCE = 1e-6
+DECODE_KERNEL_FP32_TOLERANCE = 1e-5
+DECODE_KERNEL_FP16_TOLERANCE = 1e-3
+
+# `F.rms_norm` on CUDA against the formula written out, relative to the largest value: an FP32 step.
+RMS_NORM_CUDA_MAX_RELATIVE_DIFF = 2**-22
+
 # The GPU run's perplexity measurement on the tiny config against the reference's, FP32: max relative difference.
 PERPLEXITY_PARITY_MAX_RELATIVE_DIFF = 1e-4
 
@@ -44,6 +53,12 @@ SAMPLING_MAX_FREQUENCY_DIFF = 0.01
 
 # Expert-weight decoding against the reference's decoder and hand-computed values, FP32: max relative difference.
 DECODER_MAX_RELATIVE_DIFF = 1e-6
+
+# Fused Triton MoE kernel (FP16 compute) against `Experts.float_weights` + `linear` + softcap/sigmoid/mix: max
+# relative L2 difference. Measured over 10 random trials (including duplicate expert indices) on RTX 3050 in FP16:
+# 1.48e-4 (NVFP4 real), 1.01e-4 (MXFP8 real), 2.92e-5 (NVFP4 tiny), 4.41e-8 (MXFP8 tiny). Three times the worst
+# measured value.
+EXPERT_KERNEL_MAX_REL_L2 = 5e-4
 
 # Layer parity on the real checkpoint, in the GPU run: the engine's FP16 layer applications on a T4 against the
 # reference's FP32 layers on the CPU. Largest allowed value of each measurement, over every case. The run gates on

@@ -4,20 +4,21 @@ The compute precision is one setting, `Placement.compute_dtype`: FP32 on the CPU
 
 In the compute precision:
 
-- the large projections: query, key, value, relative-state, sink, attention-gate and output projections, the dynamic
-  short convolutions' tap projections and the message gates' low-rank down projections;
+- the large projections: query, key, value, relative-state, sink, attention-gate, output and unembedding projections
+  (the unembedding accumulates in FP32 on CUDA, matching the reference), the dynamic short convolutions' tap
+  projections and the message gates' low-rank down projections;
 - the relative-position logits, and attention's two matmuls (queries with keys, probabilities with values);
 - attention's logits, relative-position logits added, up to the softmax;
 - the expert matmuls.
 
 In FP32, as everything the reference keeps there: norms, the softmax with sinks, softcaps, router scoring, L2 clips and
 log scaling, short convolutions, attention residuals and message attention, the message gates, the attention output
-gate, residual adds, expert-output accumulation, and the logits. The unembedding's projection runs in FP32 too, where
-the reference's follows the compute precision.
+gate, residual adds, expert-output accumulation, and the logits.
 
 Casts follow the reference. An input is cast to a weight's dtype for its matmul and the result is upcast to FP32. States
 passed from one operation to the next are FP32 tensors, but where the reference casts one back to the compute precision,
-its values are `rounded` to it:
+its values are rounded to it. A state that only matmuls read after that is passed on in the compute precision. Rounded
+are:
 
 - the output of every norm that feeds attention or MoE, of the embedding's norm and of the final one;
 - queries and relative states after their L2 clip;
@@ -25,10 +26,11 @@ its values are `rounded` to it:
 - the experts' accumulated output;
 - each layer application's output, after the last residual add.
 
-The loader decides a weight's dtype, and the forward pass takes its casts from the weights. Weights named below are
-converted to the compute precision and the other dense weights to FP32. The tensors the checkpoint stores in FP32 (the
-attention-residual and message queries and the router biases) therefore stay in FP32. The embedding and unembedding are
-kept as stored and upcast where they are used. Expert weights are kept packed, and decoded to the compute precision.
+The loader decides a weight's dtype, and the forward pass takes its casts from the weights. Weights named below and the
+unembedding are converted to the compute precision (with a finite/range check on the unembedding at load) and the other
+dense weights to FP32. The tensors the checkpoint stores in FP32 (the attention-residual and message queries and the
+router biases) therefore stay in FP32. The embedding is kept as stored and upcast where it is used. Expert weights are
+kept packed, and decoded to the compute precision.
 """
 
 import torch
