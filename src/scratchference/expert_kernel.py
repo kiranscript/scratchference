@@ -14,7 +14,7 @@ USE_KERNEL: bool | None = None
 _kernel_failed = False
 
 # Rows per program, columns per step and warps, for each weight format (chosen from T4 profile).
-TILES = {"nvfp4": (32, 128, 2), "nvfp4_fallback": (16, 128, 4), "mxfp8": (16, 128, 4)}
+TILES = {"nvfp4": (32, 128, 4), "nvfp4_fallback": (16, 128, 4), "mxfp8": (16, 128, 4)}
 
 
 def _is_quantized(experts: Experts) -> bool:

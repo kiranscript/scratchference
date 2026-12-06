@@ -48,7 +48,7 @@ def test_weights_that_share_an_input_load_back_to_back_so_that_one_matmul_needs_
     assert joined_rows([layer.weights[name] for name in names]) is None
 
 
-def _graph_and_eager_logits(tmp_path, prompt_length, steps, compute_dtype=torch.float16, window=1024):
+def _graph_and_eager_logits(tmp_path, prompt_length, steps, compute_dtype=torch.float16, window=1024, split_unembed=None):
     """Teacher-forced decode of fixed continuation tokens, by eager `forward_model` and by `CudaGraphDecoder`."""
     import dataclasses
 
@@ -75,7 +75,7 @@ def _graph_and_eager_logits(tmp_path, prompt_length, steps, compute_dtype=torch.
     eager_cache, graph_cache = Cache(config), Cache(config)
     prefill(config, model, tokens[:, :prompt_length], eager_cache)
     prefill(config, model, tokens[:, :prompt_length], graph_cache)
-    decoder = CudaGraphDecoder(config, model)
+    decoder = CudaGraphDecoder(config, model, split_unembed=split_unembed)
     pairs = []
     for position in range(prompt_length, prompt_length + steps):
         token = tokens[:, position : position + 1]
@@ -87,27 +87,33 @@ def _graph_and_eager_logits(tmp_path, prompt_length, steps, compute_dtype=torch.
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
-    "compute_dtype, prompt_length, steps, tol_name",
+    "compute_dtype, prompt_length, steps, tol_name, split_unembed",
     [
-        (torch.float32, 56, 24, "MODEL_PARITY_MAX_ABS_DIFF"),
-        (torch.float32, 1000, 40, "MODEL_PARITY_MAX_ABS_DIFF"),
-        (torch.float16, 56, 24, "SAME_PRECISION_MODEL_MAX_ABS_DIFF"),
-        (torch.float16, 1020, 10, "SAME_PRECISION_MODEL_MAX_ABS_DIFF"),
+        (torch.float32, 56, 24, "MODEL_PARITY_MAX_ABS_DIFF", None),
+        (torch.float32, 1000, 40, "MODEL_PARITY_MAX_ABS_DIFF", None),
+        (torch.float16, 56, 24, "SAME_PRECISION_MODEL_MAX_ABS_DIFF", None),
+        (torch.float16, 1020, 10, "SAME_PRECISION_MODEL_MAX_ABS_DIFF", None),
+        (torch.float32, 56, 24, "MODEL_PARITY_MAX_ABS_DIFF", True),
+        (torch.float16, 1020, 10, "SAME_PRECISION_MODEL_MAX_ABS_DIFF", True),
     ],
     ids=[
         "fp32-global-buckets-64-to-128",
         "fp32-ring-wrap-1000-to-1040",
         "fp16-global-buckets-64-to-128",
         "fp16-ring-wrap-1020-to-1030",
+        "fp32-split-unembed",
+        "fp16-split-unembed-ring-wrap",
     ],
 )
 def test_graph_decode_matches_eager_over_fixed_tokens_across_bucket_changes_and_the_ring_wrap(
-    tmp_path, compute_dtype, prompt_length, steps, tol_name
+    tmp_path, compute_dtype, prompt_length, steps, tol_name, split_unembed
 ):
     import tolerances
 
     limit = getattr(tolerances, tol_name)
-    for eager, graph in _graph_and_eager_logits(tmp_path, prompt_length, steps, compute_dtype=compute_dtype):
+    for eager, graph in _graph_and_eager_logits(
+        tmp_path, prompt_length, steps, compute_dtype=compute_dtype, split_unembed=split_unembed
+    ):
         assert (graph - eager).abs().max().item() <= limit
         assert graph.argmax() == eager.argmax()
 

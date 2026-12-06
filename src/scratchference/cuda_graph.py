@@ -8,11 +8,13 @@ import weakref
 import torch
 from torch import Tensor
 
+from scratchference import decode_kernels
 from scratchference.cache import Cache, _write_ring
 from scratchference.config import Config
-from scratchference.layer import attention_residual, block_states_after, forward_layer, loop_messages
+from scratchference.layer import attention_residual, block_states_after, forward_layer, loop_messages, softcap
 from scratchference.loading import Model, PhysicalLayer
 from scratchference.model import States, embed, unembed
+from scratchference.precision import linear
 
 
 def bucket_length(needed: int, max_context_length: int) -> int:
@@ -41,7 +43,7 @@ def _layer_group(layer: PhysicalLayer, split_layer: int | None) -> tuple[torch.d
     return (layer.device, 1 if (split_layer is not None and layer.index >= split_layer) else 0)
 
 
-def _build_segments(config: Config, model: Model, split_layer: int | None) -> list[_Segment]:
+def _build_segments(config: Config, model: Model, split_layer: int | None, split_unembed: bool = False) -> list[_Segment]:
     start, end = config.loop_layer_index_start, config.loop_layer_index_end
     raw_ops: list[tuple[tuple[torch.device, int], tuple]] = [((model.embedding.device, 0), ("embed",))]
     for layer in model.layers[:start]:
@@ -54,7 +56,14 @@ def _build_segments(config: Config, model: Model, split_layer: int | None) -> li
             ))
     for layer in model.layers[end:]:
         raw_ops.append((_layer_group(layer, split_layer), ("layer", layer, 0, False, False, False)))
-    raw_ops.append(((model.output_query.device, 1 if split_layer is not None else 0), ("unembed",)))
+    out_group = (model.output_query.device, 1 if split_layer is not None else 0)
+    if split_unembed:
+        raw_ops.append((out_group, ("unembed_norm",)))
+        raw_ops.append(((model.embedding.device, 2), ("unembed_shard0",)))
+        raw_ops.append(((model.output_query.device, 3), ("unembed_shard1",)))
+        raw_ops.append(((model.output_query.device, 4), ("unembed_merge",)))
+    else:
+        raw_ops.append((out_group, ("unembed",)))
 
     segments: list[_Segment] = []
     for group, op in raw_ops:
@@ -84,6 +93,19 @@ def _build_segments(config: Config, model: Model, split_layer: int | None) -> li
                     defined.add("after_prelude")
                 if is_pass_end and p < config.loop_num_passes - 1:
                     defined.add(f"after_pass_{p}")
+            elif kind == "unembed_norm":
+                if "state" not in defined:
+                    seg.reads.add("state")
+                defined.add("normed")
+            elif kind == "unembed_shard0":
+                seg.reads.add("normed")
+                defined.add("shard0")
+            elif kind == "unembed_shard1":
+                seg.reads.add("normed")
+                defined.add("shard1")
+            elif kind == "unembed_merge":
+                seg.reads.update(("shard0", "shard1"))
+                defined.add("output")
             else:
                 if "state" not in defined:
                     seg.reads.add("state")
@@ -115,6 +137,7 @@ class CudaGraphDecoder:
         model: Model,
         token_buf: Tensor | None = None,
         split_layer: int | None = None,
+        split_unembed: bool | None = None,
     ):
         self.config = config
         self.model = model
@@ -123,7 +146,16 @@ class CudaGraphDecoder:
             if token_buf is not None
             else torch.empty((1, 1), dtype=torch.long, device=model.embedding.device)
         )
-        self._segments = _build_segments(config, model, split_layer)
+        if split_unembed is None:
+            split_unembed = model.embedding.device != model.output_query.device and model.unembedding.shape[0] >= 2
+        self._split_unembed = split_unembed
+        if split_unembed:
+            half = model.unembedding.shape[0] // 2
+            self._unembed_half = half
+            self._unembed_shard0 = model.unembedding[:half].to(model.embedding.device).detach()
+            self._unembed_shard1 = model.unembedding[half:]
+            self._unembed_sig = (model.unembedding.data_ptr(), model.unembedding._version)
+        self._segments = _build_segments(config, model, split_layer, split_unembed=split_unembed)
         self._apps = [(op[1], op[2]) for seg in self._segments for op in seg.ops if op[0] == "layer"]
         self._streams: dict[torch.device, torch.cuda.Stream] = {}
         self._pools: dict[torch.device, object] = {}
@@ -278,6 +310,12 @@ class CudaGraphDecoder:
 
     def step(self, cache: Cache, token_id: int) -> tuple[Tensor, Tensor, Tensor]:
         """Run one batch-1 decode step via captured CUDA graph(s), returning `(logits, finite, greedy_pair)`."""
+        if self._split_unembed:
+            sig = (self.model.unembedding.data_ptr(), self.model.unembedding._version)
+            if sig != self._unembed_sig:
+                self._unembed_shard0.copy_(self.model.unembedding[: self._unembed_half].to(self.model.embedding.device))
+                self._unembed_shard1 = self.model.unembedding[self._unembed_half :]
+                self._unembed_sig = sig
         pos_val = cache.length
         bucket_len = bucket_length(pos_val + 1, self.config.max_context_length)
         self._bind_cache(cache, bucket_len)
@@ -302,7 +340,7 @@ class CudaGraphDecoder:
     def _copy_cross_group_inputs(self, seg: _Segment) -> None:
         for key, prod_idx in seg.sources.items():
             prod = self._segments[prod_idx]
-            if prod.group == seg.group:
+            if prod.device == seg.device:
                 continue
             src = prod.out_bufs[key]
             dst = seg.in_bufs.get(key)
@@ -315,7 +353,7 @@ class CudaGraphDecoder:
         env: dict[str, tuple[Tensor, ...]] = {}
         for key, prod_idx in seg.sources.items():
             prod = self._segments[prod_idx]
-            env[key] = seg.in_bufs[key] if prod.group != seg.group else prod.out_bufs[key]
+            env[key] = seg.in_bufs[key] if prod.device != seg.device else prod.out_bufs[key]
 
         model, config = self.model, self.config
         step_masks: dict = {}
@@ -351,6 +389,29 @@ class CudaGraphDecoder:
                     env["after_prelude"] = state
                 if is_pass_end and p < config.loop_num_passes - 1:
                     env[f"after_pass_{p}"] = state
+            elif kind == "unembed_norm":
+                state = env["state"]
+                hidden = attention_residual(model.output_query, state[1], state[0])
+                normed = decode_kernels.rms_norm(
+                    hidden.to(model.norm.device),
+                    config.rms_norm_eps,
+                    model.norm,
+                    out_dtype=model.layers[-1].compute_dtype,
+                )
+                env["normed"] = (normed,)
+            elif kind == "unembed_shard0":
+                raw = linear(env["normed"][0], self._unembed_shard0)
+                env["shard0"] = (softcap(raw, config.final_logit_softcapping), torch.isfinite(raw).all())
+            elif kind == "unembed_shard1":
+                raw = linear(env["normed"][0], self._unembed_shard1)
+                env["shard1"] = (softcap(raw, config.final_logit_softcapping), torch.isfinite(raw).all())
+            elif kind == "unembed_merge":
+                c0, f0 = env["shard0"]
+                c1, f1 = env["shard1"]
+                logits = torch.cat([c0, c1], dim=-1)
+                finite = f0 & f1
+                greedy_pair = torch.stack([logits[0, -1].argmax(), finite.to(torch.long)])
+                env["output"] = (logits, finite, greedy_pair)
             else:
                 state = env["state"]
                 hidden = attention_residual(model.output_query, state[1], state[0])
